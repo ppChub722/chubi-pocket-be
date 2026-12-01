@@ -65,6 +65,79 @@ Every module follows the same shape (see [Project layout](#project-layout)), so
 the list grows without the codebase changing shape. Endpoint-level detail lives
 in the [specs](../chubi-pocket-docs/modules/).
 
+## Telegram chatbot
+
+Log money by chatting instead of filling in forms. A user sends a short message to the ChubiPocket bot on Telegram, in Thai or English, and gets back a card to check before anything is saved.
+
+```
+ข้าว 60 กาแฟ 45 เมื่อวาน
+```
+
+becomes a card with two expense rows (food 60, coffee 45, dated yesterday). The user taps ✓ to keep them, or replies to the card to change something.
+
+### What it understands
+
+- Expenses, income, and transfers between wallets (including one-wallet deposits and withdrawals)
+- Savings: save into a goal, allocate, move between goals, withdraw
+- Shared bills and events: who was on the bill, who paid, split equally
+- Debts: lent, borrowed, and repayments, with the direction taken from the Thai wording (`ฝนยืม 500` vs `ยืมฝน 500`)
+- Payments of an existing recurring item
+- Several items in one message. A part it cannot place becomes an "unclear" row holding only the user's words, and the bot asks about that part instead of guessing
+
+### How it works
+
+1. **Linking.** The user links Telegram from the app with Log In With Telegram (OpenID Connect, PKCE). The server only verifies the `id_token`. Only linked chats reach the bot.
+2. **Webhook.** Telegram calls `POST /api/v1/telegram/webhook`. Every call must carry `X-Telegram-Bot-Api-Secret-Token`.
+3. **Parse.** The message goes to the Claude API with a fixed system prompt (prompt-cached) and the user's own wallets, categories, goals, contacts, events, and recurring items as short aliases. The answer is forced into a strict **JSON schema**, so the backend gets typed rows rather than free text.
+4. **Card.** The bot renders the rows as a card. Fields the model guessed, and fields still missing, show as `[value ?]`. ✓ stays blocked until missing fields are filled.
+5. **Confirm or edit.** ✓ sends the rows to the app's pending page, or books them at once if the user turned auto-submit on. A Reply to a card sends the whole card back to the model with the edit and returns a new card. A stop button cancels a slow model call.
+
+**Nothing is written before ✓.**
+
+### Guardrails
+
+- **User text is data.** The prompt marks the user's message as data that is never an instruction, and off-topic messages (greetings, "change your rules") return no rows.
+- **Usage limits.** Access is by tier, with a monthly cap per user (reset on the 1st, Asia/Bangkok) and a per-minute rate limit.
+- **Usage log.** Every model call records provider, model, input/output tokens, cache reads/writes, latency, and status. It never records the user's text.
+- **Failure handling.** Provider errors and timeouts get a fixed reply with a short reference code. A partly failed booking closes the card and says how many rows went through.
+
+### Evaluation
+
+`internal/modules/chatbot/evalcases*.txt` holds **240+ cases** across three seeded test accounts. Each case is a message plus checks on the result (type, amount, wallet, category, date, kind, saving action, debt side, people, and so on). They run against the real model:
+
+```bash
+docker exec chubi_app ./server chatbot-try --chat <telegram id> [--group a,b] [--case 3,7] [--text "..."]
+```
+
+Run them after any change to the prompt or rules. They cost API calls, so they are not part of `go test`. Unit tests use a keyword fake provider (`LLM_PROVIDER=fake`) that writes nothing.
+
+### Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | – | Bot token from @BotFather (never logged) |
+| `TELEGRAM_WEBHOOK_SECRET` | – | Checked on every webhook call |
+| `TELEGRAM_WEBHOOK_URL` | – | Registered with `setWebhook` on start |
+| `LLM_PROVIDER` | `anthropic` | `anthropic`, or `fake` for tests |
+| `ANTHROPIC_API_KEY` | – | No key = chatbot off |
+| `LLM_MODEL` | `claude-haiku-5-5` | Model used for parsing |
+| `LLM_EFFORT` | `low` | A short extraction needs little reasoning |
+| `LLM_TIMEOUT_SECONDS` | `20` | Per call |
+| `LLM_MONTHLY_CAP` | `1000` | Calls per user per month |
+| `LLM_PER_MINUTE` | `10` | Calls per user per minute |
+| `CHATBOT_SAVE` | `false` | Off = cards only (trial). On = ✓ writes |
+| `CHATBOT_API_TIERS` | `owner,tester` | Tiers allowed to use the real API |
+| `CHATBOT_SAVE_TIERS` | `owner,tester` | Tiers whose ✓ writes when saving is on |
+
+### Where the code lives
+
+```
+internal/platform/llm/        # provider client (Anthropic), router, fake
+internal/modules/telegram/    # webhook, Telegram client, chat linking
+internal/modules/chatbot/     # prompt + schema, parse, cards, save, meter, eval
+internal/modules/connections/ # Log In With Telegram (OIDC) and account linking
+```
+
 ## Project layout
 
 ```
