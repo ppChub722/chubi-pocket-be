@@ -4,9 +4,9 @@ The Go REST API for ChubiPocket, a personal finance and shared-expense app. It
 backs the [Flutter app](https://github.com/ppChub722/chubi-pocket-app) and runs
 in production on a VPS.
 
-Around 126 endpoints across 14 feature modules — accounts, transactions,
-budgets, saving goals, scheduled transactions, categories, tags, contacts,
-personal debts, projects (shared costs), notifications, plus auth and users.
+Around 250 endpoints across 24 feature modules — wallets, transactions,
+budgets, saving goals, recurring items, debts, shared costs, imports, a Telegram
+chatbot and more.
 
 Part of a multi-repo project:
 
@@ -61,7 +61,7 @@ All routes are under `/api/v1` and require a JWT except `register`, `login` and
 | `projects` | Shared costs, members, project transactions |
 | `notifications` | Invites, link requests, reminders, settings |
 
-Every module follows the same shape (see [Project layout](#project-layout)), so
+Most modules follow the same shape (see [Project layout](#project-layout)), so
 the list grows without the codebase changing shape. Endpoint-level detail lives
 in the [specs](../chubi-pocket-docs/modules/).
 
@@ -141,23 +141,30 @@ internal/modules/connections/ # Log In With Telegram (OIDC) and account linking
 ## Project layout
 
 ```
-cmd/api/main.go           # entrypoint — wires modules + router
+cmd/api/                  # entrypoint — wires modules + router; chatbot-try command
 internal/
-  modules/                # one folder per feature (14 in total)
-    auth/  users/  accounts/  transactions/  categories/  tags/
-    budgets/  saving_goals/  scheduled_transactions/  contacts/
-    personal_debts/  projects/  notifications/  user_pack_permissions/
+  modules/                # one folder per feature (24 in total)
+    auth/  users/  user_pack_permissions/  me/  connections/
+    accounts/  transactions/  categories/  tags/  institutions/  providers/
+    budgets/  saving_goals/  recurring/  personal_debts/  projects/
+    contacts/  notifications/  dashboard/  pending/  imports/
+    telegram/  chatbot/  appversion/
   platform/
+    apierr/               # registry of every API error code
     config/               # env loader
     database/             # pgxpool factory
+    idempotency/          # safe write retries (Idempotency-Key)
+    llm/                  # language model client, router, fake
     logger/               # slog + Gin middleware
     response/             # uniform error/success envelope
+    testdb/               # database helper for tests
+  shared/                 # types and helpers used by several modules
+  apidoc/                 # OpenAPI spec (openapi.yaml) and conformance tests
 migrations/               # golang-migrate SQL files (canonical schema lives in docs)
 ```
 
-Each feature module has the same shape — `model.go` / `store.go` / `service.go`
-/ `handler.go` — so a change stays in one folder and a new module is a copy of
-the pattern, not a new pattern.
+Most feature modules have the same shape — `model.go` / `store.go` /
+`service.go` / `handler.go` — so a change stays in one folder.
 
 ## Configuration
 
