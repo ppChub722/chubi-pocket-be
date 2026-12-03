@@ -12410,7 +12410,7 @@ components:
     RecurringSummary:
       type: object
       description: 'One row of the recurring list (a recurring). amount / account / paid_by / chain / progress / category = its single rule''s (null / [] with 2+ rules: show rules_count + month_total). related + touches: the two sections (เกี่ยวกับหน้าอื่น / ตั้งเอง).'
-      required: [id, name, tracking_type, icon_code, status, pause_reason, category, rules_count, related, touches, amount, account, paid_by, chain, progress, month_total, next, current_occurrence, due_count, ending_soon, plan, likely, created_at, updated_at]
+      required: [id, name, tracking_type, icon_code, status, pause_reason, category, type, goal, debt_kind, rules_count, related, touches, amount, account, paid_by, chain, progress, month_total, next, current_occurrence, due_count, ending_soon, plan, likely, created_at, updated_at]
       properties:
         id: { $ref: '#/components/schemas/Uuid' }
         name: { type: string }
@@ -12419,6 +12419,9 @@ components:
         status: { type: string, enum: [active, paused, archived, done] }
         pause_reason: { type: [string, 'null'], enum: [manual, overdue_limit, goal_inactive, no_balance, null] }
         category: { oneOf: [{ $ref: '#/components/schemas/CategoryRef' }, { type: 'null' }] }
+        type: { type: string, description: 'The single rule''s type (expense / income / transfer / saving / debt): the row''s kind label and default icon. Empty with 2+ rules.' }
+        goal: { oneOf: [{ $ref: '#/components/schemas/SavingGoalRef' }, { type: 'null' }], description: 'A saving rule''s goal; with no icon of its own the row shows the goal''s.' }
+        debt_kind: { type: [string, 'null'], enum: [debt, repayment, null], description: 'Type debt without a plan: debt = จดหนี้, repayment = จ่ายหนี้.' }
         rules_count: { type: integer }
         related: { type: boolean, description: 'Any rule touches a goal / person / institution / plan or pays into a card.' }
         touches: { type: array, items: { $ref: '#/components/schemas/RecurringTouch' } }

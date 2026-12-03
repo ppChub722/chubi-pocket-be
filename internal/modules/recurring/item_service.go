@@ -1015,6 +1015,7 @@ func (s *Service) summaries(ctx context.Context, userID uuid.UUID, today time.Ti
 			ln := p.Lines[0]
 			pr := ln.Progress
 			sm.Amount, sm.Account, sm.PaidBy, sm.Chain, sm.Progress, sm.Category = ln.Amount, ln.Account, ln.PaidBy, ln.Chain, &pr, ln.Category
+			sm.Type, sm.Goal, sm.DebtKind = ln.Type, ln.Goal, ln.DebtKind
 		}
 		out[i] = sm
 	}

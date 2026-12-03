@@ -517,7 +517,13 @@ func TestPageBoxes(t *testing.T) {
 	}
 	found := false
 	for _, r := range ov.Recurrings["card:"+card.String()] {
-		found = found || r.ID == bill.ID
+		if r.ID == bill.ID {
+			found = true
+			// the row carries its kind (it read as an expense without it, 2026-12-03)
+			if r.Type != "transfer" {
+				t.Errorf("row type = %q", r.Type)
+			}
+		}
 	}
 	if !found {
 		t.Errorf("card key misses the bill recurring: %+v", ov.Recurrings)

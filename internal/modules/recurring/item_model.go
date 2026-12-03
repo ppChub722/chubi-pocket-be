@@ -338,6 +338,11 @@ type RecurringSummary struct {
 	// (เกี่ยวกับหน้าอื่น); Touches says what.
 	Related bool    `json:"related"`
 	Touches []Touch `json:"touches"`
+	// Type / Goal / DebtKind — the single line's: the row shows its kind (รายรับ / รายจ่าย / โอน /
+	// ออม / หนี้) and, with no icon of its own, its goal's icon (2026-12-03).
+	Type     string                `json:"type"`
+	Goal     *shared.SavingGoalRef `json:"goal"`
+	DebtKind *string               `json:"debt_kind"`
 	// Amount / Account / Chain — the single line's (null / empty with 2+ lines).
 	Amount     *float64           `json:"amount"`
 	Account    *shared.AccountRef `json:"account"`
