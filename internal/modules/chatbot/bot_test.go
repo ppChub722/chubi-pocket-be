@@ -193,6 +193,19 @@ func (f *fakeSender) last() sent {
 	return f.log[len(f.log)-1]
 }
 
+// lastOf — the latest call of one kind (msg / edit / answer): a tap always ends with its answer, so
+// the message or card edit it made comes before that.
+func (f *fakeSender) lastOf(kind string) sent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.log) - 1; i >= 0; i-- {
+		if f.log[i].kind == kind {
+			return f.log[i]
+		}
+	}
+	return sent{}
+}
+
 type staticLists struct{}
 
 func (staticLists) Lists(context.Context, uuid.UUID) (Lists, error) { return testLists, nil }

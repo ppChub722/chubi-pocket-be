@@ -75,7 +75,9 @@ func TestClientSetWebhookGetMeInfo(t *testing.T) {
 		b["secret_token"] != "s3cret" {
 		t.Errorf("setWebhook = %s %v", (*calls)[0].path, b)
 	}
-	if au, _ := b["allowed_updates"].([]any); len(au) != 2 || au[0] != "message" || au[1] != "callback_query" {
+	// the stop button's press too (stopped_message_generation, Bot API 10.3)
+	if au, _ := b["allowed_updates"].([]any); len(au) != 3 || au[0] != "message" || au[1] != "callback_query" ||
+		au[2] != "stopped_message_generation" {
 		t.Errorf("allowed_updates = %v", b["allowed_updates"])
 	}
 

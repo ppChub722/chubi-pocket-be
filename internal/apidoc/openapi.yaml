@@ -6423,7 +6423,7 @@ components:
       type: object
       required: [key, available, on]
       properties:
-        key: { type: string, enum: [chat, ask, slip, notify, login, sheets, calendar], description: 'The app words it (จดรายการผ่านแชต / ถามยอดเงิน / ส่งสลิป / แจ้งเตือน / เข้าสู่ระบบด้วย Google / ส่งรายการไป Sheets / ลงวันครบกำหนดใน Calendar).' }
+        key: { type: string, enum: [chat, auto, ask, slip, notify, login, sheets, calendar], description: 'The app words it (จดรายการผ่านแชต / auto = ✓ in the bot books straight to the ledger, off = the pending page / ถามยอดเงิน / ส่งสลิป / แจ้งเตือน / เข้าสู่ระบบด้วย Google / ส่งรายการไป Sheets / ลงวันครบกำหนดใน Calendar).' }
         available: { type: boolean, description: 'false = "เร็วๆ นี้" (no switch).' }
         on: { type: boolean, description: 'Always false while unavailable or not linked.' }
     ConnectionList:

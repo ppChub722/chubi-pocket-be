@@ -143,7 +143,7 @@ func TestBotAutoBookingFails(t *testing.T) {
 	b.Text(ctx, user, text(1, "multi tx", 0))
 	card := s.last()
 	b.Tap(ctx, tap(card.buttons[0].Data, card.msgID, chat))
-	if l := s.last(); l.kind != "msg" || !strings.Contains(l.text, CodeDB) || len(m.queued) != 0 || len(m.booked) != 0 {
+	if l := s.lastOf("msg"); !strings.Contains(l.text, CodeDB) || len(m.queued) != 0 || len(m.booked) != 0 {
 		t.Fatalf("failed ✓ = %+v queued %d", l, len(m.queued))
 	}
 	// the card is still open: fixing the problem and pressing ✓ again books
@@ -210,7 +210,7 @@ func TestBotAutoBookingNotEnoughSaving(t *testing.T) {
 	b.Text(ctx, user, text(1, "withdraw saving", 0))
 	card := s.last()
 	b.Tap(ctx, tap(card.buttons[0].Data, card.msgID, chat))
-	if l := s.last(); l.kind != "msg" || l.text != TextNotEnoughSaving {
+	if l := s.lastOf("msg"); l.text != TextNotEnoughSaving {
 		t.Fatalf("refused ✓ = %+v", l)
 	}
 	m.set(func(m *memSaver) { m.bookErr = nil })

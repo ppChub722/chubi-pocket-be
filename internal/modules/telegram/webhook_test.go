@@ -185,11 +185,11 @@ func TestProfilePhoto(t *testing.T) {
 	}
 }
 
+// Start: getMe, setWebhook, the bot's menu and description (setProfile), then getWebhookInfo last.
 func TestStartSetsTheWebhook(t *testing.T) {
-	var paths []string
-	done := make(chan struct{}, 3)
+	calls := make(chan string, 32)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
+		calls <- r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 		_, _ = io.ReadAll(r.Body)
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/getMe"):
@@ -199,7 +199,6 @@ func TestStartSetsTheWebhook(t *testing.T) {
 		default:
 			_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 		}
-		done <- struct{}{}
 	}))
 	defer srv.Close()
 
@@ -208,14 +207,17 @@ func TestStartSetsTheWebhook(t *testing.T) {
 	w := NewWebhook(testSecret, nil, log)
 	w.client, w.webhookURL = NewClient(testToken, srv.URL, srv.Client()), "https://x.dev/w"
 	w.Start()
-	for i := 0; i < 3; i++ {
+	var paths []string
+	for len(paths) == 0 || paths[len(paths)-1] != "getWebhookInfo" {
 		select {
-		case <-done:
+		case p := <-calls:
+			paths = append(paths, p)
 		case <-time.After(5 * time.Second):
-			t.Fatalf("Start made %d calls: %v", i, paths)
+			t.Fatalf("Start made %d calls: %v", len(paths), paths)
 		}
 	}
-	if strings.Join(paths, ",") != "getMe,setWebhook,getWebhookInfo" {
+	got := strings.Join(paths, ",")
+	if !strings.HasPrefix(got, "getMe,setWebhook,") || !strings.Contains(got, "setMyCommands") {
 		t.Errorf("calls = %v", paths)
 	}
 }

@@ -188,8 +188,14 @@ func TestPasswordlessAccount(t *testing.T) {
 	if resp, err := svc.IssueFor(ctx, uid); err != nil || resp.User.Username != name || resp.Token.AccessToken == "" {
 		t.Errorf("issue for = %+v %v", resp, err)
 	}
-	if taken, err := svc.UsernameTaken(ctx, strings.ToUpper(name)); err != nil || !taken {
+	// exact match: "Alice" and "alice" are two names
+	if taken, err := svc.UsernameTaken(ctx, name); err != nil || !taken {
 		t.Errorf("username taken = %v %v", taken, err)
+	}
+	if upper := strings.ToUpper(name); upper != name {
+		if taken, err := svc.UsernameTaken(ctx, upper); err != nil || taken {
+			t.Errorf("another case taken = %v %v", taken, err)
+		}
 	}
 
 	r := apitest.Engine(uid, func(g *gin.RouterGroup) { g.PUT("/auth/password", h.ChangePassword) })
