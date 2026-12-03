@@ -139,6 +139,8 @@ type EventMember struct {
 
 type EventMemberList struct {
 	Data []EventMember `json:"data"`
+	// Project — ?include=project (the members page's one call): the event itself.
+	Project *Event `json:"project,omitempty"`
 }
 
 type EventTagRef struct {

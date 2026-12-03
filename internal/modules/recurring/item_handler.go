@@ -480,7 +480,15 @@ func (h *Handler) GetDebtPlan(c *gin.Context) {
 		return
 	}
 	out, err := h.service.GetDebtPlan(c.Request.Context(), uid, id, tz(c))
+	if err == nil && wantsBoxes(c) {
+		out.RecurringBox, err = h.service.Box(c.Request.Context(), uid, RuleFilter{DebtPlanID: &id}, tz(c))
+	}
 	reply(c, http.StatusOK, out, err)
+}
+
+// wantsBoxes — ?include=boxes: the page's recurring box rides in the answer (one call per page).
+func wantsBoxes(c *gin.Context) bool {
+	return strings.Contains(","+c.Query("include")+",", ",boxes,")
 }
 
 func (h *Handler) UpdateDebtPlan(c *gin.Context) {

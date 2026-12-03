@@ -33,7 +33,14 @@ type Service struct {
 	txs    *transactions.Service
 	cats   *categories.Service
 	notifs *notifications.Service
+	boxes  PageBoxes
 }
+
+// PageBoxes — a wallet page's boxes from the recurring module (set in main: one call per page):
+// its recurring box (rules from or into the wallet) and, for a liability wallet, its card bill.
+type PageBoxes func(ctx context.Context, userID, accountID uuid.UUID, liability bool, tz string) (box, card any, err error)
+
+func (s *Service) WithPageBoxes(f PageBoxes) { s.boxes = f }
 
 func NewService(s *Store, txs *transactions.Service, cats *categories.Service) *Service {
 	return &Service{store: s, txs: txs, cats: cats}
@@ -148,9 +155,11 @@ func buildTotals(accs []Account, currency string) AccountTotals {
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
 
 func (s *Service) GetDetail(ctx context.Context, userID, id uuid.UUID, include []string, from, to, tz string) (*AccountDetail, error) {
-	wantSummary, wantMembers, wantDelete := false, false, false
+	wantSummary, wantMembers, wantDelete, wantBoxes := false, false, false, false
 	for _, inc := range include {
 		switch strings.TrimSpace(inc) {
+		case "boxes":
+			wantBoxes = true
 		case "summary":
 			wantSummary = true
 		case "members":
@@ -189,6 +198,12 @@ func (s *Service) GetDetail(ctx context.Context, userID, id uuid.UUID, include [
 	}
 	if wantMembers {
 		if out.MembersHistory, err = s.store.ListMembersByAccount(ctx, userID, id); err != nil {
+			return nil, err
+		}
+	}
+	if wantBoxes && s.boxes != nil {
+		liability := a.Type == "credit_card" || a.Type == "pay_later"
+		if out.RecurringBox, out.CardSummary, err = s.boxes(ctx, userID, id, liability, tz); err != nil {
 			return nil, err
 		}
 	}

@@ -256,6 +256,8 @@ type PlanView struct {
 	Chain             []InstallmentStatus `json:"chain"`
 	Installments      []Installment       `json:"installments"`
 	CreatedAt         time.Time           `json:"created_at"`
+	// GET /debt-plans/:id?include=boxes (the plan page's one call): its recurrings + their due rounds.
+	RecurringBox *Box `json:"recurring_box,omitempty"`
 }
 
 // PlanPurchase — the expense a card installment was made from (quick create ผ่อน).

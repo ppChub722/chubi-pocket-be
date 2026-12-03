@@ -674,19 +674,30 @@ func dueKey(v *Recurring) string {
 // (stored rows, newest first) | all (needs a month). month = every occurrence
 // dated in it, oldest first.
 func (s *Service) Items(ctx context.Context, userID uuid.UUID, status, kind, month string, ruleID, itemID *uuid.UUID, page, perPage int, tz string) (*ItemList, error) {
+	page, perPage = clampPage(page, perPage)
+	return s.items(ctx, userID, status, month, nil, ruleID, itemID, page, perPage, tz)
+}
+
+// items — Items, optionally limited to the recurrings a page's filter matches (a page's box).
+func (s *Service) items(ctx context.Context, userID uuid.UUID, status, month string, f *RuleFilter, ruleID, itemID *uuid.UUID, page, perPage int, tz string) (*ItemList, error) {
 	today, err := s.today(ctx, userID, tz)
 	if err != nil {
 		return nil, err
 	}
-	page, perPage = clampPage(page, perPage)
 	switch status {
 	case StatusNotCreated:
 		status = StatusDue
 	case StatusArchived:
 		status = StatusSkipped
 	}
+	cond, args := ``, []any{userID, ruleID, itemID}
+	if f != nil && !f.empty() {
+		var where string
+		where, args = f.where(args)
+		cond = ` AND EXISTS (SELECT 1 FROM recurrings r WHERE r.id = recurrings.id AND ` + where + `)`
+	}
 	rows, err := s.db.Query(ctx, `SELECT `+ruleColumns+` FROM recurrings WHERE user_id = $1
-		AND ($2::uuid IS NULL OR id = $2) AND ($3::uuid IS NULL OR id = $3)`, userID, ruleID, itemID)
+		AND ($2::uuid IS NULL OR id = $2) AND ($3::uuid IS NULL OR id = $3)`+cond, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -216,6 +216,13 @@ func (h *Handler) Items(c *gin.Context) {
 	}
 	out, err := h.service.Items(c.Request.Context(), uid, status, kind, month, ruleID, itemID,
 		atoiOr(c.Query("page"), 1), atoiOr(c.Query("per_page"), 20), tz(c))
+	// with_due=true (the recurring page's one call): the ต้องจัดการ rows ride along, all of them.
+	if err == nil && c.Query("with_due") == "true" {
+		var due *ItemList
+		if due, err = h.service.items(c.Request.Context(), uid, StatusDue, "", nil, nil, nil, 1, unlimitedPerPage, tz(c)); err == nil {
+			out.Due = due.Data
+		}
+	}
 	reply(c, http.StatusOK, out, err)
 }
 

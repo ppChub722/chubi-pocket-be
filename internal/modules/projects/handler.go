@@ -179,6 +179,9 @@ func (h *Handler) ListMembers(c *gin.Context) {
 		return
 	}
 	out, err := h.service.ListMembers(c.Request.Context(), userID, id)
+	if err == nil && c.Query("include") == "project" {
+		out.Project, err = h.service.Get(c.Request.Context(), userID, id)
+	}
 	reply(c, http.StatusOK, out, err)
 }
 

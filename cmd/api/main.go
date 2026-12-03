@@ -137,6 +137,10 @@ func main() {
 	// 0.4.3: a counterparty's page lists its recurring items; the list hero has this month's rounds
 	personalDebtsService.WithCounterpartyRecurring(recurringService.CounterpartyItems, recurringService.DebtMonth)
 	recurringHandler := recurring.NewHandler(recurringService)
+	// One call per page (2026-12-03): a page's recurring box rides in its own answer.
+	accountsService.WithPageBoxes(recurringService.WalletBoxes)
+	personalDebtsService.WithPersonBoxes(recurringService.PersonBoxes)
+	savingGoalsService.WithPageBox(recurringService.GoalBox)
 
 	ocrReader := ocr.NewTesseract(ocr.Config{
 		Bin:     cfg.OCR.Bin,
@@ -611,6 +615,7 @@ func main() {
 			protected.DELETE("/debt-plans/:id", recurringHandler.DeleteDebtPlan)
 			protected.POST("/debt-plans/:id/close", recurringHandler.ClosePlan)
 			protected.POST("/debt-plans/:id/pay", recurringHandler.PayInstallment)
+			protected.GET("/debts/overview", recurringHandler.DebtsOverview) // the debts page's one call
 			protected.GET("/card-summaries", recurringHandler.CardSummaries)
 			protected.GET("/card-summaries/:id", recurringHandler.CardSummary)
 			protected.GET("/debt-plans/:id/installments", recurringHandler.Installments)

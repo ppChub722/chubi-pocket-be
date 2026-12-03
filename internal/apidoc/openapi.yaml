@@ -4373,6 +4373,14 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: '409 INVALID_TRANSITION / NOTHING_OWED.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /debts/overview:
+    get:
+      tags: [Debts]
+      summary: The debts page in one call
+      operationId: getDebtsOverview
+      description: '2026-12-03 (one call per page): the debt plans, the card bills and the recurrings touching each card / plan / person, keyed (see DebtsOverview). The people list comes from the sync dataset.'
+      responses:
+        '200': { description: 'The page.', content: { application/json: { schema: { $ref: '#/components/schemas/DebtsOverview' } } } }
   /card-summaries:
     get:
       tags: [Debts]
@@ -7865,6 +7873,7 @@ components:
         by_wallet: { type: array, items: { $ref: '#/components/schemas/SavingWalletShare' } }
         history: { type: array, items: { $ref: '#/components/schemas/SavingHistoryPoint' }, description: 'Month by month from the first entry (or creation) to this month.' }
         entries: { $ref: '#/components/schemas/SavingEntryList' }
+        recurring_box: { $ref: '#/components/schemas/RecurringBox', description: 'Only with ?include=boxes: the recurrings into the goal and their due rounds.' }
         delete_preview:
           description: 'Only with ?include=delete_preview, else null: a goal can be deleted only while it holds no money (else 409 GOAL_HAS_SAVINGS: close it first).'
           oneOf:
@@ -7882,6 +7891,7 @@ components:
         spare: { $ref: '#/components/schemas/SavingSpare' }
         history: { type: array, items: { $ref: '#/components/schemas/SavingHistoryPoint' } }
         entries: { $ref: '#/components/schemas/SavingEntryList' }
+        recurring_box: { $ref: '#/components/schemas/RecurringBox', description: 'Only with ?include=boxes: the recurrings into the goal and their due rounds.' }
         delete_preview:
           description: 'Only with ?include=delete_preview, else null: a goal can be deleted only while it holds no money (else 409 GOAL_HAS_SAVINGS: close it first).'
           oneOf:
@@ -8453,6 +8463,14 @@ components:
                   { "type": "null" }
                 ],
                 "description": "Only with ?include=delete_preview, and only when the caller can delete the wallet (owner, no other active member); null otherwise."
+              },
+              "recurring_box": {
+                "$ref": "#/components/schemas/RecurringBox",
+                "description": "Only with ?include=boxes: the recurrings from or into the wallet and their due rounds."
+              },
+              "card_summary": {
+                "$ref": "#/components/schemas/CardSummary",
+                "description": "Only with ?include=boxes, on a credit card / PayLater wallet: its bill (GET /card-summaries/{id})."
               }
             },
             "required": [
@@ -11355,6 +11373,8 @@ components:
                     properties:
                       plan: { oneOf: [{ $ref: '#/components/schemas/RecurringPlan' }, { type: 'null' }], description: 'The whole plan (n/N, left, next).' }
                       lines: { type: array, items: { $ref: '#/components/schemas/RecurringRule' } }
+            plans: { type: array, items: { $ref: '#/components/schemas/RecurringPlan' }, description: 'Only with ?include=boxes: their debt plans not paid by a recurring (the person page in one call).' }
+            recurring_box: { $ref: '#/components/schemas/RecurringBox', description: 'Only with ?include=boxes: the recurrings of their debt key and their due rounds.' }
             auto_sync_debts: { type: boolean, description: '0.4.1-2 S4: my debts auto-sync switch (the same DB value as /users/me; change it with PUT /notifications/settings or PUT /users/me).' }
             days:
               type: array
@@ -11654,6 +11674,7 @@ components:
       required: [data]
       properties:
         data: { type: array, items: { $ref: '#/components/schemas/EventMember' } }
+        project: { $ref: '#/components/schemas/Event', description: 'Only with ?include=project: the event itself (the members page in one call).' }
     EventTagRef:
       type: object
       description: 'An event-scoped tag as a bill shows it.'
@@ -12323,6 +12344,7 @@ components:
         last_date: { $ref: '#/components/schemas/Date', description: 'The last installment''s due date.' }
         next: { oneOf: [{ $ref: '#/components/schemas/RecurringInstallment' }, { type: 'null' }], description: 'The hero''s installment: the next upcoming one, else the oldest due one.' }
         due: { type: array, items: { $ref: '#/components/schemas/RecurringInstallment' }, description: 'Past their date, not ticked (the due box).' }
+        recurring_box: { $ref: '#/components/schemas/RecurringBox', description: 'Only GET /debt-plans/{id}?include=boxes: the recurrings that pay the plan and their due rounds (the plan page in one call).' }
         chain:
           type: array
           items:
@@ -12696,11 +12718,29 @@ components:
         account: { oneOf: [{ $ref: '#/components/schemas/AccountRef' }, { type: 'null' }] }
         amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
         date: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }], description: 'Its own date (may differ from the occurrence''s).' }
+    RecurringBox:
+      type: object
+      description: 'A page''s recurring box, carried in that page''s own answer with ?include=boxes (one call per page, 2026-12-03): the recurrings whose own columns touch the page (as GET /recurring''s page filter) and their due rounds (as GET /recurring-items?status=due).'
+      required: [recurrings, due]
+      properties:
+        recurrings: { type: array, items: { $ref: '#/components/schemas/RecurringSummary' } }
+        due: { type: array, items: { $ref: '#/components/schemas/RecurringItem' } }
+    DebtsOverview:
+      type: object
+      description: 'GET /debts/overview: the debts page in one call. recurrings keys: "card:<account id>" (rules into the card), "plan:<plan id>", "key:<debt key>" (a person''s debt lines without a plan).'
+      required: [plans, cards, recurrings]
+      properties:
+        plans: { type: array, items: { $ref: '#/components/schemas/RecurringPlan' } }
+        cards: { type: array, items: { $ref: '#/components/schemas/CardSummary' } }
+        recurrings:
+          type: object
+          additionalProperties: { type: array, items: { $ref: '#/components/schemas/RecurringSummary' } }
     RecurringItemList:
       type: object
       required: [data, pagination, window]
       properties:
         data: { type: array, items: { $ref: '#/components/schemas/RecurringItem' } }
+        due: { type: array, items: { $ref: '#/components/schemas/RecurringItem' }, description: 'Only with ?with_due=true: every due row (status=due), so the recurring page opens in one call.' }
         pagination: { $ref: '#/components/schemas/Page' }
         window:
           description: 'listRecurringRuleItems tab=upcoming of a no-end setting: the window shown and where the next one starts (null = the last). null everywhere else.'

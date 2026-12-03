@@ -198,7 +198,11 @@ func (h *Handler) Get(c *gin.Context) {
 	if !ok {
 		return
 	}
-	out, err := h.service.GetMonth(c.Request.Context(), uid, id, atoiOr(c.Query("per_page"), entriesPerPage), strings.Contains(","+c.Query("include")+",", ",delete_preview,"), month)
+	include := "," + c.Query("include") + ","
+	out, err := h.service.GetMonth(c.Request.Context(), uid, id, atoiOr(c.Query("per_page"), entriesPerPage), strings.Contains(include, ",delete_preview,"), month)
+	if err == nil && strings.Contains(include, ",boxes,") {
+		out.RecurringBox, err = h.service.RecurringBox(c.Request.Context(), uid, id, c.GetHeader("X-Timezone"))
+	}
 	reply(c, http.StatusOK, out, err)
 }
 

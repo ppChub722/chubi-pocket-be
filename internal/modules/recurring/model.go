@@ -314,6 +314,8 @@ type ItemList struct {
 	Pagination shared.Page `json:"pagination"`
 	// Window — set for the upcoming list of a setting without an end (from / months).
 	Window *Window `json:"window"`
+	// Due — ?with_due=true: every due row (status=due), so the recurring page opens in one call.
+	Due []Item `json:"due,omitempty"`
 }
 
 type Detail struct {

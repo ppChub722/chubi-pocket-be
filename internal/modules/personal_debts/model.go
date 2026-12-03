@@ -347,6 +347,10 @@ type PersonPage struct {
 	// Recurrings (0.4.3) — the counterparty's recurring items (its plans, its lines), newest first;
 	// the recurring module's RecurringSummary + plan + lines.
 	Recurrings any `json:"recurrings"`
+	// include=boxes (the person page's one call): their open debt plans without a recurring, and
+	// the recurring box {recurrings, due} of their debt key.
+	Plans        any `json:"plans,omitempty"`
+	RecurringBox any `json:"recurring_box,omitempty"`
 }
 
 type EntryList struct {

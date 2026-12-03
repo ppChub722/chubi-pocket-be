@@ -235,6 +235,10 @@ type AccountDetail struct {
 	Summary        *AccountSummary     `json:"summary"`
 	MembersHistory []MemberHistoryView `json:"members_history"`
 	DeletePreview  *DeletePreview      `json:"delete_preview"`
+	// include=boxes (the wallet page's one call): the recurrings from or into it, and a liability
+	// wallet's card bill (GET /card-summaries/:id's shape).
+	RecurringBox any `json:"recurring_box,omitempty"`
+	CardSummary  any `json:"card_summary,omitempty"`
 }
 
 type TypeTotal struct {

@@ -493,3 +493,68 @@ func TestQuickCreateInstallment(t *testing.T) {
 		t.Errorf("bad count: %s", raw)
 	}
 }
+
+// One call per page (2026-12-03): the debts page's overview keys each recurring by the card / plan
+// it touches; the plan page, with include=boxes, carries its recurring box; the recurring page's
+// month list carries the due rows with with_due=true.
+func TestPageBoxes(t *testing.T) {
+	f := newRecFix(t)
+	f.seedCategories()
+	card := testdb.Account(t, f.pool, f.me)
+	f.exec(`UPDATE accounts SET type = 'credit_card', credit_limit = 50000, statement_date = 1 WHERE id = $1`, card)
+	var pl PlanView
+	f.do("POST", "/debt-plans", "createDebtPlan", map[string]any{"name": "ผ่อนคอม", "creditor": map[string]any{"account_id": card},
+		"plan": map[string]any{"principal": 12000, "count": 12, "start_date": f.day(-2), "interest_method": "none"}}, http.StatusCreated, &pl)
+	var bill ItemPage
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "บิล KTC", "rules": []any{map[string]any{"type": "transfer",
+		"to_account_id": card, "amount": 500, "source": map[string]any{"account_id": f.wallet},
+		"schedule": f.monthly(f.today.Day(), f.day(-31), nil)}}}, http.StatusCreated, &bill)
+
+	var ov DebtsOverview
+	f.do("GET", "/debts/overview", "getDebtsOverview", nil, 200, &ov)
+	if len(ov.Plans) != 1 || len(ov.Cards) != 1 {
+		t.Fatalf("overview plans %d cards %d", len(ov.Plans), len(ov.Cards))
+	}
+	found := false
+	for _, r := range ov.Recurrings["card:"+card.String()] {
+		found = found || r.ID == bill.ID
+	}
+	if !found {
+		t.Errorf("card key misses the bill recurring: %+v", ov.Recurrings)
+	}
+
+	var plan PlanView
+	f.do("GET", "/debt-plans/"+pl.ID.String()+"?include=boxes", "getDebtPlan", nil, 200, &plan)
+	if plan.RecurringBox == nil {
+		t.Fatal("plan page without its recurring box")
+	}
+	f.do("GET", "/debt-plans/"+pl.ID.String(), "getDebtPlan", nil, 200, &plan)
+
+	// the wallet page's boxes (wired into GET /accounts/:id?include=boxes in main)
+	box, cardSum, err := f.svc.WalletBoxes(f.ctx, f.me, card, true, "")
+	if err != nil || cardSum == nil {
+		t.Fatalf("wallet boxes: card %v err %v", cardSum, err)
+	}
+	if b := box.(*Box); len(b.Recurrings) == 0 || b.Recurrings[0].ID != bill.ID {
+		t.Errorf("wallet box = %+v", b.Recurrings)
+	}
+	if _, cardSum, _ = f.svc.WalletBoxes(f.ctx, f.me, f.wallet, false, ""); cardSum != nil {
+		t.Errorf("a cash wallet got a card bill")
+	}
+	plans, _, err := f.svc.PersonBoxes(f.ctx, f.me, "c:"+uuid.NewString(), "")
+	if err != nil || len(plans.([]PlanView)) != 0 {
+		t.Errorf("a stranger's plans = %v err %v", plans, err)
+	}
+
+	var month ItemList
+	f.do("GET", "/recurring-items?month="+f.today.Format("2006-01")+"&with_due=true", "listRecurringItems", nil, 200, &month)
+	dueOnly := 0
+	for _, it := range month.Due {
+		if it.Status == StatusDue {
+			dueOnly++
+		}
+	}
+	if dueOnly == 0 {
+		t.Errorf("with_due: no due row (the bill round of last month is due): %+v", month.Due)
+	}
+}

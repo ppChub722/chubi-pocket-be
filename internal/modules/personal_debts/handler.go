@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -74,6 +75,9 @@ func (h *Handler) Person(c *gin.Context) {
 	}
 	out, err := h.service.Person(c.Request.Context(), userID, c.Param("key"), c.Query("cycle"),
 		atoiOr(c.Query("page"), 1), atoiOr(c.Query("per_page"), 30))
+	if err == nil && strings.Contains(","+c.Query("include")+",", ",boxes,") {
+		out.Plans, out.RecurringBox, err = h.service.PersonBoxes(c.Request.Context(), userID, out.Key, c.GetHeader("X-Timezone"))
+	}
 	if err != nil {
 		mapServiceError(c, err)
 		return

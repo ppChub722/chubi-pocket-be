@@ -22,6 +22,8 @@ type Service struct {
 	// recurringsFor / monthFor — the recurring module's hooks (0.4.3, counterparty.go).
 	recurringsFor func(ctx context.Context, userID uuid.UUID, key string) (any, error)
 	monthFor      func(ctx context.Context, userID uuid.UUID) (pay, receive float64, err error)
+	// personBoxes — the person page's plans + recurring box (one call per page, counterparty.go).
+	personBoxes func(ctx context.Context, userID uuid.UUID, key, tz string) (plans, box any, err error)
 }
 
 func NewService(store *Store, txs *transactions.Service) *Service {

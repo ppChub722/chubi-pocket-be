@@ -108,6 +108,7 @@ func newRecFix(t *testing.T) *recFix {
 		g.DELETE("/debt-plans/:id", h.DeleteDebtPlan)
 		g.POST("/debt-plans/:id/close", h.ClosePlan)
 		g.POST("/debt-plans/:id/pay", h.PayInstallment)
+		g.GET("/debts/overview", h.DebtsOverview)
 		g.GET("/card-summaries", h.CardSummaries)
 		g.GET("/card-summaries/:id", h.CardSummary)
 		g.GET("/debt-plans/:id/installments", h.Installments)

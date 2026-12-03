@@ -22,6 +22,21 @@ const (
 
 type Service struct {
 	store *Store
+	boxes PageBox
+}
+
+// PageBox — a goal page's recurring box from the recurring module (set in main; that module
+// imports this one): the recurrings into the goal and their due rounds. One call per page.
+type PageBox func(ctx context.Context, userID, goalID uuid.UUID, tz string) (any, error)
+
+func (s *Service) WithPageBox(f PageBox) { s.boxes = f }
+
+// RecurringBox — the goal page's box (nil when not wired).
+func (s *Service) RecurringBox(ctx context.Context, userID, goalID uuid.UUID, tz string) (any, error) {
+	if s.boxes == nil {
+		return nil, nil
+	}
+	return s.boxes(ctx, userID, goalID, tz)
 }
 
 func NewService(store *Store) *Service { return &Service{store: store} }

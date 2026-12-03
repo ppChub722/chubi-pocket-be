@@ -21,6 +21,19 @@ func (s *Service) WithCounterpartyRecurring(items func(ctx context.Context, user
 	s.recurringsFor, s.monthFor = items, month
 }
 
+// WithPersonBoxes wires the person page's plans + recurring box (one call per page, 2026-12-03).
+func (s *Service) WithPersonBoxes(f func(ctx context.Context, userID uuid.UUID, key, tz string) (plans, box any, err error)) {
+	s.personBoxes = f
+}
+
+// PersonBoxes — the person page's plans and recurring box (nil, nil when not wired).
+func (s *Service) PersonBoxes(ctx context.Context, userID uuid.UUID, key, tz string) (plans, box any, err error) {
+	if s.personBoxes == nil {
+		return nil, nil, nil
+	}
+	return s.personBoxes(ctx, userID, key, tz)
+}
+
 const previewRows = 3
 
 // fillPreviews — each row's first open debts (nearest due, then the largest), one query.

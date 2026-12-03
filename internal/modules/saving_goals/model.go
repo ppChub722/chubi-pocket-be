@@ -230,6 +230,8 @@ type GoalDetail struct {
 	History       []HistoryPoint `json:"history"`
 	Entries       EntryList      `json:"entries"`
 	DeletePreview *DeletePreview `json:"delete_preview"`
+	// include=boxes (the goal page's one call): {recurrings, due} of the recurrings into the goal.
+	RecurringBox any `json:"recurring_box,omitempty"`
 }
 
 type SpareDetail struct {
