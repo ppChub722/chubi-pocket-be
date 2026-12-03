@@ -266,7 +266,7 @@ func (s *Service) repaymentRoundsTx(ctx context.Context, tx pgx.Tx, r *Rule, tod
 // resumeNoBalanceTx — default 5: a no_balance setting runs again by itself once a new debt makes
 // its person owe something its way; the next occurrence is the current period's.
 func (s *Service) resumeNoBalanceTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, today time.Time) error {
-	rows, err := tx.Query(ctx, `SELECT `+ruleColumns+` FROM recurring_rules r WHERE r.user_id = $1
+	rows, err := tx.Query(ctx, `SELECT `+ruleColumns+` FROM recurrings r WHERE r.user_id = $1
 		AND r.status = 'paused' AND r.pause_reason = '`+PauseNoBalance+`' AND `+owedAgainSQL()+`
 		ORDER BY r.created_at, r.id FOR UPDATE SKIP LOCKED`, userID)
 	if err != nil {
@@ -472,7 +472,7 @@ func (s *Service) recordPlanRoundTx(ctx context.Context, tx pgx.Tx, r *Rule, row
 // lastRoundAmount — the amount of a reminder's latest recorded round (0 = none yet).
 func lastRoundAmount(ctx context.Context, q rowQuerier, reminderID uuid.UUID) (float64, error) {
 	var v *float64
-	err := q.QueryRow(ctx, `SELECT (draft->>'amount')::float8 FROM recurring_items WHERE recurring_rule_id = $1
+	err := q.QueryRow(ctx, `SELECT (draft->>'amount')::float8 FROM recurring_items WHERE recurring_id = $1
 		AND (transaction_id IS NOT NULL OR debt_entry_id IS NOT NULL) ORDER BY date DESC, created_at DESC LIMIT 1`, reminderID).Scan(&v)
 	if errors.Is(err, pgx.ErrNoRows) || v == nil {
 		return 0, nil
@@ -591,7 +591,7 @@ func loadDebtPeople(ctx context.Context, q shared.Querier, userID uuid.UUID, rul
 	rows.Close()
 	crows, err := q.Query(ctx, `SELECT k, COUNT(*)::int FROM (SELECT CASE WHEN contact_id IS NOT NULL THEN 'c:' || contact_id::text
 			ELSE 'n:' || LOWER(TRIM(person_name)) END AS k
-		FROM recurring_rules WHERE user_id = $1 AND type = 'debt' AND institution_id IS NULL AND debt_plan_id IS NULL
+		FROM recurrings WHERE user_id = $1 AND type = 'debt' AND institution_id IS NULL AND debt_plan_id IS NULL
 			AND status <> 'archived') x WHERE k = ANY($2) GROUP BY k`, userID, keys)
 	if err != nil {
 		return out, fmt.Errorf("debt rules: %w", err)

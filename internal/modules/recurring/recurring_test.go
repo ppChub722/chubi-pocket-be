@@ -76,8 +76,6 @@ func newRecFix(t *testing.T) *recFix {
 	th := transactions.NewHandler(f.txs)
 	f.r = apitest.CountedEngine(f.me, func(g *gin.RouterGroup) {
 		g.GET("/recurring", h.ListRecurring)
-		g.GET("/recurring-rules", h.ListRules)
-		g.POST("/recurring-rules", h.CreateRule)
 		g.POST("/recurring", h.CreateRecurring)
 		g.POST("/recurring/occurrences/bulk", h.SettleOccurrences)
 		g.GET("/recurring/:id", h.GetRecurring)
@@ -89,26 +87,19 @@ func newRecFix(t *testing.T) *recFix {
 		g.POST("/recurring/:id/archive", h.ArchiveRecurring)
 		g.POST("/recurring/:id/restore", h.RestoreRecurring)
 		g.POST("/recurring/:id/duplicate", h.DuplicateRecurring)
-		g.POST("/recurring/:id/rules", h.AddLine)
-		g.PUT("/recurring/:id/rules/:rule_id", h.UpdateLine)
-		g.DELETE("/recurring/:id/rules/:rule_id", h.DeleteLine)
-		g.POST("/recurring/:id/rules/:rule_id/pause", h.PauseLine)
-		g.POST("/recurring/:id/rules/:rule_id/resume", h.ResumeLine)
-		g.POST("/recurring/:id/rules/:rule_id/archive", h.ArchiveLine)
-		g.POST("/recurring/:id/rules/:rule_id/restore", h.RestoreLine)
-		g.POST("/recurring/:id/rules/:rule_id/extend", h.ExtendLine)
+		g.POST("/recurring/:id/extend", Self(h.ExtendLine))
 		g.GET("/recurring/:id/occurrences", h.ItemOccurrences)
 		g.POST("/recurring/:id/occurrences/confirm-ready", h.ConfirmReadyItem)
 		g.POST("/recurring/:id/occurrences/mark-paid-ready", h.MarkPaidReadyItem)
 		g.POST("/recurring/:id/occurrences/skip-ready", h.SkipReadyItem)
-		g.PUT("/recurring/:id/rules/:rule_id/occurrences/:slot", h.EditOcc)
-		g.POST("/recurring/:id/rules/:rule_id/occurrences/:slot/confirm", h.ConfirmOcc)
-		g.POST("/recurring/:id/rules/:rule_id/occurrences/:slot/skip", h.SkipOcc)
-		g.POST("/recurring/:id/rules/:rule_id/occurrences/:slot/restore", h.RestoreOcc)
-		g.POST("/recurring/:id/rules/:rule_id/occurrences/:slot/mark-paid", h.MarkPaidOcc)
-		g.POST("/recurring/:id/rules/:rule_id/occurrences/:slot/unmark-paid", h.UnmarkPaidOcc)
-		g.POST("/recurring/:id/rules/:rule_id/occurrences/:slot/link", h.LinkOcc)
-		g.POST("/recurring/:id/rules/:rule_id/occurrences/:slot/unlink", h.UnlinkOcc)
+		g.PUT("/recurring/:id/occurrences/:slot", Self(h.EditOcc))
+		g.POST("/recurring/:id/occurrences/:slot/confirm", Self(h.ConfirmOcc))
+		g.POST("/recurring/:id/occurrences/:slot/skip", Self(h.SkipOcc))
+		g.POST("/recurring/:id/occurrences/:slot/restore", Self(h.RestoreOcc))
+		g.POST("/recurring/:id/occurrences/:slot/mark-paid", Self(h.MarkPaidOcc))
+		g.POST("/recurring/:id/occurrences/:slot/unmark-paid", Self(h.UnmarkPaidOcc))
+		g.POST("/recurring/:id/occurrences/:slot/link", Self(h.LinkOcc))
+		g.POST("/recurring/:id/occurrences/:slot/unlink", Self(h.UnlinkOcc))
 		g.GET("/debt-plans", h.ListDebtPlans)
 		g.POST("/debt-plans", h.CreateDebtPlan)
 		g.POST("/debt-plans/preview", h.PlanPreview)
@@ -223,7 +214,7 @@ func (f *recFix) createWeekly(count int) Detail {
 // tracked_from back to the start.
 func (f *recFix) track(id uuid.UUID) {
 	f.t.Helper()
-	f.exec(`UPDATE recurring_rules SET tracked_from = start_date WHERE id = $1`, id)
+	f.exec(`UPDATE recurrings SET tracked_from = start_date WHERE id = $1`, id)
 }
 
 func (f *recFix) occ(id uuid.UUID, slot string) string {
@@ -243,7 +234,7 @@ func (f *recFix) newTx(amount float64, day int) uuid.UUID {
 func (f *recFix) storedRows(id uuid.UUID) int {
 	f.t.Helper()
 	var n int
-	if err := f.pool.QueryRow(f.ctx, `SELECT COUNT(*) FROM recurring_items WHERE recurring_rule_id = $1`, id).Scan(&n); err != nil {
+	if err := f.pool.QueryRow(f.ctx, `SELECT COUNT(*) FROM recurring_items WHERE recurring_id = $1`, id).Scan(&n); err != nil {
 		f.t.Fatal(err)
 	}
 	return n
@@ -520,7 +511,7 @@ func TestSettleOccurrences(t *testing.T) {
 		return out
 	}
 	item := func(rule uuid.UUID, slot string, amount ...float64) map[string]any {
-		m := map[string]any{"recurring_rule_id": rule, "slot": slot}
+		m := map[string]any{"recurring_id": rule, "slot": slot}
 		if len(amount) > 0 {
 			m["amount"] = amount[0]
 		}
@@ -625,7 +616,7 @@ func TestAutoCreate(t *testing.T) {
 	f.call("POST", "/recurring", "createRecurring", map[string]any{"name": "G", "type": "expense", "amount": 7, "account_id": gone,
 		"category_id": f.food, "auto_create": true, "rule": map[string]any{"freq": "daily", "interval": 1}, "start_date": f.day(1)}, 201, &ga)
 	f.exec(`UPDATE accounts SET status = 'archived' WHERE id = $1`, gone)
-	f.exec(`UPDATE recurring_rules SET start_date = $2, tracked_from = $2, auto_accepted_until = $3 WHERE id = $1`,
+	f.exec(`UPDATE recurrings SET start_date = $2, tracked_from = $2, auto_accepted_until = $3 WHERE id = $1`,
 		ga.Recurring.ID, f.today, f.today.AddDate(0, 0, -1))
 	if err := f.svc.DueCheck(f.ctx, f.me, ""); err != nil {
 		t.Fatal(err)
@@ -653,7 +644,7 @@ func TestDueNoticeResumeAndEdit(t *testing.T) {
 	d := f.createWeekly(6)
 	id := d.Recurring.ID
 	f.track(id)
-	f.exec(`UPDATE recurring_rules SET due_notified_until = $2 WHERE id = $1`, id, f.today.AddDate(0, 0, -30))
+	f.exec(`UPDATE recurrings SET due_notified_until = $2 WHERE id = $1`, id, f.today.AddDate(0, 0, -30))
 	f.exec(`DELETE FROM notifications WHERE recipient_user_id = $1`, f.me)
 	f.call("GET", "/recurring/"+id.String(), "getRecurring", nil, 200, nil)
 	if rows, _ := f.notices("recurring_due"); rows != 0 {
@@ -699,11 +690,11 @@ func TestDueNoticeResumeAndEdit(t *testing.T) {
 	}
 	// clear them, pause "since" 8 days ago, resume: the next one is today's (its period holds
 	// today); -7 is in the gap and never made (R8)
-	f.exec(`DELETE FROM recurring_items WHERE recurring_rule_id = $1`, id)
-	f.exec(`UPDATE recurring_rules SET paused_from = $2 WHERE id = $1`, id, f.today.AddDate(0, 0, -8))
+	f.exec(`DELETE FROM recurring_items WHERE recurring_id = $1`, id)
+	f.exec(`UPDATE recurrings SET paused_from = $2 WHERE id = $1`, id, f.today.AddDate(0, 0, -8))
 	f.call("POST", "/recurring/"+id.String()+"/resume", "resumeRecurring", nil, 200, &d)
 	var tf string
-	_ = f.pool.QueryRow(f.ctx, `SELECT to_char(tracked_from, 'YYYY-MM-DD') FROM recurring_rules WHERE id = $1`, id).Scan(&tf)
+	_ = f.pool.QueryRow(f.ctx, `SELECT to_char(tracked_from, 'YYYY-MM-DD') FROM recurrings WHERE id = $1`, id).Scan(&tf)
 	if tf != f.day(-14) {
 		t.Errorf("resume moved tracked_from to %s", tf)
 	}
@@ -758,7 +749,7 @@ func TestFilledOccurrenceReadsItsTx(t *testing.T) {
 		t.Fatalf("filled occurrence = %+v", it)
 	}
 	var draft []byte
-	_ = f.pool.QueryRow(f.ctx, `SELECT draft FROM recurring_items WHERE recurring_rule_id = $1 AND slot = $2`, id, f.day(-14)).Scan(&draft)
+	_ = f.pool.QueryRow(f.ctx, `SELECT draft FROM recurring_items WHERE recurring_id = $1 AND slot = $2`, id, f.day(-14)).Scan(&draft)
 	if contains(draft, "mine") || contains(draft, "130") {
 		t.Errorf("the tx values were copied into the draft: %s", draft)
 	}
@@ -1125,7 +1116,7 @@ func TestRecurringSaving(t *testing.T) {
 		t.Fatal(err)
 	}
 	var status string
-	_ = f.pool.QueryRow(f.ctx, `SELECT status FROM recurring_rules WHERE id = $1`, id).Scan(&status)
+	_ = f.pool.QueryRow(f.ctx, `SELECT status FROM recurrings WHERE id = $1`, id).Scan(&status)
 	if status != "paused" {
 		t.Errorf("setting of an archived goal = %s", status)
 	}

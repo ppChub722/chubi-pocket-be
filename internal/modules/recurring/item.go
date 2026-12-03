@@ -14,7 +14,7 @@ import (
 )
 
 // A recurring (recurrings) is who it is: name, icon, text, a tracking type (a filter) and a status.
-// Its rules (recurring_rules) each own what a round books: money type, category, tags, wallet or
+// Its rules (recurrings) each own what a round books: money type, category, tags, wallet or
 // from -> to, goal, debt target, amount and schedule. Pages pull rules by those columns; nothing
 // records where a rule was made (spec §1, §3).
 
@@ -158,16 +158,15 @@ func saveItemRecordTx(ctx context.Context, tx pgx.Tx, it *itemRecord) error {
 	if it.TrackingType == "" {
 		it.TrackingType = "other"
 	}
-	args := []any{it.ID, it.UserID, it.Name, shared.CleanText(it.Description), shared.CleanText(it.Note), icon, it.TrackingType, it.Status}
 	if it.ID == uuid.Nil {
+		// a new recurring: its row is written by its rule's insert (one row since 2026-12-01); the
+		// caller saves this record again after it to write these fields
 		it.ID, _ = uuid.NewV7()
-		args[0] = it.ID
-		_, err = tx.Exec(ctx, `INSERT INTO recurrings (id, user_id, name, description, note, icon_code, tracking_type, status)
-			VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)`, args...)
-	} else {
-		_, err = tx.Exec(ctx, `UPDATE recurrings SET name = $3, description = $4, note = $5, icon_code = $6::jsonb,
-			tracking_type = $7, status = $8 WHERE id = $1 AND user_id = $2`, args...)
+		return nil
 	}
+	_, err = tx.Exec(ctx, `UPDATE recurrings SET name = $3, description = $4, note = $5, icon_code = $6::jsonb,
+		tracking_type = $7 WHERE id = $1 AND user_id = $2`,
+		it.ID, it.UserID, it.Name, shared.CleanText(it.Description), shared.CleanText(it.Note), icon, it.TrackingType)
 	if err != nil {
 		return fmt.Errorf("save recurring: %w", err)
 	}
@@ -179,7 +178,7 @@ func linesOf(ctx context.Context, q shared.Querier, userID uuid.UUID, itemIDs []
 	if len(itemIDs) == 0 {
 		return nil, nil
 	}
-	sql := `SELECT ` + ruleColumns + ` FROM recurring_rules WHERE user_id = $1 AND recurring_id = ANY($2) ORDER BY created_at, id`
+	sql := `SELECT ` + ruleColumns + ` FROM recurrings WHERE user_id = $1 AND id = ANY($2) ORDER BY created_at, id`
 	if lock {
 		sql += ` FOR UPDATE`
 	}
@@ -333,23 +332,14 @@ func itemToLine(it *itemRecord, t *ruleTarget, r *Rule) {
 	}
 }
 
-// refreshItemStatusTx — a recurring is active while one rule is; paused while one is paused;
-// archived when every rule is. One archived by hand stays archived.
-func refreshItemStatusTx(ctx context.Context, tx pgx.Tx, userID, itemID uuid.UUID) error {
-	_, err := tx.Exec(ctx, `UPDATE recurrings g SET status = CASE
-			WHEN g.status = 'archived' AND NOT EXISTS (SELECT 1 FROM recurring_rules r WHERE r.recurring_id = g.id AND r.status <> 'archived') THEN 'archived'
-			WHEN EXISTS (SELECT 1 FROM recurring_rules r WHERE r.recurring_id = g.id AND r.status = 'active') THEN 'active'
-			WHEN EXISTS (SELECT 1 FROM recurring_rules r WHERE r.recurring_id = g.id AND r.status = 'paused') THEN 'paused'
-			WHEN EXISTS (SELECT 1 FROM recurring_rules r WHERE r.recurring_id = g.id) THEN 'archived'
-			ELSE g.status END
-		WHERE g.id = $1 AND g.user_id = $2`, itemID, userID)
-	return err
-}
+// refreshItemStatusTx — nothing to do since rules were dropped (2026-12-01): the recurring and its
+// one rule are the same row, so they share one status.
+func refreshItemStatusTx(context.Context, pgx.Tx, uuid.UUID, uuid.UUID) error { return nil }
 
 // itemOfLine — the recurring a rule belongs to.
 func itemOfLine(ctx context.Context, q rowQuerier, userID, lineID uuid.UUID) (uuid.UUID, error) {
 	var id uuid.UUID
-	err := q.QueryRow(ctx, `SELECT recurring_id FROM recurring_rules WHERE id = $1 AND user_id = $2`, lineID, userID).Scan(&id)
+	err := q.QueryRow(ctx, `SELECT id FROM recurrings WHERE id = $1 AND user_id = $2`, lineID, userID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, ErrLineNotFound
 	}
@@ -359,7 +349,7 @@ func itemOfLine(ctx context.Context, q rowQuerier, userID, lineID uuid.UUID) (uu
 // lineOfItem — the rule, checked to belong to the recurring.
 func lineOfItem(ctx context.Context, q rowQuerier, userID, itemID, lineID uuid.UUID) error {
 	var ok bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM recurring_rules WHERE id = $1 AND recurring_id = $2 AND user_id = $3)`,
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM recurrings WHERE id = $1 AND id = $2 AND user_id = $3)`,
 		lineID, itemID, userID).Scan(&ok); err != nil {
 		return err
 	}

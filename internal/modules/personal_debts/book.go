@@ -313,7 +313,7 @@ func checkRecurringTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, id *uuid
 		return err
 	}
 	var ok bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM recurring_rules r WHERE r.recurring_id = $1 AND r.user_id = $2
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM recurrings r WHERE r.id = $1 AND r.user_id = $2
 		AND r.type = 'debt' AND (CASE WHEN r.institution_id IS NOT NULL THEN 'i:' || r.institution_id::text
 			WHEN r.contact_id IS NOT NULL THEN 'c:' || r.contact_id::text
 			ELSE 'n:' || LOWER(TRIM(r.person_name)) END) = $3)`, *id, userID, k.Key()).Scan(&ok)
@@ -346,7 +346,7 @@ func checkPlanTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, id *uuid.UUID
 // planOfItem — the plan a recurring's rules pay (its first plan rule; nil = none).
 func planOfItem(ctx context.Context, tx pgx.Tx, itemID uuid.UUID) (*uuid.UUID, error) {
 	var id *uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT debt_plan_id FROM recurring_rules WHERE recurring_id = $1 AND debt_plan_id IS NOT NULL
+	err := tx.QueryRow(ctx, `SELECT debt_plan_id FROM recurrings WHERE id = $1 AND debt_plan_id IS NOT NULL
 		ORDER BY created_at, id LIMIT 1`, itemID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

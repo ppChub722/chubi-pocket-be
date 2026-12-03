@@ -62,10 +62,10 @@ func (s *Service) monthHero(ctx context.Context, userID uuid.UUID, rules []*Rule
 	// plans' installments billed this month (the null row)
 	avg := map[uuid.UUID]float64{}
 	var cards float64
-	rows, err := s.db.Query(ctx, `SELECT recurring_rule_id, AVG((draft->>'amount')::numeric)::float8 FROM recurring_items
-		WHERE user_id = $1 AND recurring_rule_id = ANY($2) AND (draft->>'amount') IS NOT NULL
+	rows, err := s.db.Query(ctx, `SELECT recurring_id, AVG((draft->>'amount')::numeric)::float8 FROM recurring_items
+		WHERE user_id = $1 AND recurring_id = ANY($2) AND (draft->>'amount') IS NOT NULL
 		  AND (transaction_id IS NOT NULL OR debt_entry_id IS NOT NULL OR saving_entry_id IS NOT NULL OR cleared_at IS NOT NULL)
-		GROUP BY recurring_rule_id
+		GROUP BY recurring_id
 		UNION ALL
 		SELECT NULL, COALESCE(SUM(i.amount), 0)::float8 FROM debt_installments i JOIN debt_plans p ON p.id = i.debt_plan_id
 		WHERE p.user_id = $1 AND p.account_id IS NOT NULL AND NOT i.skipped AND i.due_date BETWEEN $3 AND $4`, userID, ids, first, last)
@@ -172,7 +172,7 @@ func (s *Service) summary(ctx context.Context, userID uuid.UUID, today time.Time
 	if err := s.dueWindow(ctx, userID, today, &out); err != nil {
 		return out, err
 	}
-	rows, err := s.db.Query(ctx, `SELECT `+ruleColumns+` FROM recurring_rules r
+	rows, err := s.db.Query(ctx, `SELECT `+ruleColumns+` FROM recurrings r
 		WHERE user_id = $1 AND status = 'active'`, userID)
 	if err != nil {
 		return out, fmt.Errorf("summary rules: %w", err)

@@ -193,25 +193,17 @@ func (f *recFix) legacyUpdate(id uuid.UUID, body map[string]any) map[string]any 
 }
 
 var (
-	reOcc    = regexp.MustCompile(`^/recurring/([0-9a-f-]{36})/occurrences/(\d{4}-\d{2}-\d{2})(.*)$`)
-	reExtend = regexp.MustCompile(`^/recurring/([0-9a-f-]{36})/extend$`)
 	reItem   = regexp.MustCompile(`^/recurring/([0-9a-f-]{36})`)
 )
 
 // shim — a 0.4.2 call as its route, operation and body now; the setting (rule) it is about.
 func (f *recFix) shim(method, path, op string, body any) (string, string, any) {
-	if m := reOcc.FindStringSubmatch(path); m != nil {
-		path = "/recurring/" + m[1] + "/rules/" + m[1] + "/occurrences/" + m[2] + m[3]
-	}
-	if m := reExtend.FindStringSubmatch(path); m != nil {
-		path, op = "/recurring/"+m[1]+"/rules/"+m[1]+"/extend", strings.Replace(op, "extendRecurring", "extendRecurringRule", 1)
-	}
-	path = strings.Replace(path, "rule_id=", "recurring_rule_id=", 1)
+	path = strings.Replace(path, "rule_id=", "recurring_id=", 1)
 	if b, ok := body.(map[string]any); ok {
 		switch {
 		case method == "POST" && path == "/recurring":
 			body = legacyCreate(b)
-		case method == "PUT" && reItem.MatchString(path) && !strings.Contains(path, "/rules/"):
+		case method == "PUT" && reItem.MatchString(path) && !strings.Contains(path, "/occurrences/"):
 			id, _ := uuid.Parse(reItem.FindStringSubmatch(path)[1])
 			body = f.legacyUpdate(id, b)
 		}

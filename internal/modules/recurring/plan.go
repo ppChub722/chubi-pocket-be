@@ -684,7 +684,7 @@ func (s *Service) planView(ctx context.Context, q shared.Querier, userID uuid.UU
 			return nil, err
 		}
 	}
-	items, err := q.Query(ctx, `SELECT recurring_id FROM recurring_rules WHERE debt_plan_id = $1 AND user_id = $2 ORDER BY created_at LIMIT 1`,
+	items, err := q.Query(ctx, `SELECT id FROM recurrings WHERE debt_plan_id = $1 AND user_id = $2 ORDER BY created_at LIMIT 1`,
 		p.ID, userID)
 	if err != nil {
 		return nil, err
@@ -1083,8 +1083,8 @@ func (s *Service) ClosePlan(ctx context.Context, userID, id uuid.UUID, tz string
 		return nil, err
 	}
 	// closing a plan stops the rules that pay it (spec §2.2); their recurrings follow their rules
-	items, err := collectUUIDs(ctx, tx, `UPDATE recurring_rules SET status = 'archived', paused_from = NULL, pause_reason = NULL
-		WHERE debt_plan_id = $1 AND status <> 'archived' RETURNING recurring_id`, id)
+	items, err := collectUUIDs(ctx, tx, `UPDATE recurrings SET status = 'archived', paused_from = NULL, pause_reason = NULL
+		WHERE debt_plan_id = $1 AND status <> 'archived' RETURNING id`, id)
 	if err != nil {
 		return nil, err
 	}

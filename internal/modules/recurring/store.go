@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,7 +42,7 @@ type LinkConflict struct {
 
 // OccRef names an occurrence.
 type OccRef struct {
-	RuleID uuid.UUID `json:"recurring_rule_id"`
+	RuleID uuid.UUID `json:"recurring_id"`
 	Slot   string    `json:"slot"`
 }
 
@@ -52,18 +53,18 @@ type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// ruleColumns — a rule and, read only, its recurring's name / description / note / icon (rounds are
-// named from the recurring; a rule has no text of its own).
+// ruleColumns — a recurring (the rule row since 2026-12-01; id is read twice: RecurringID = ID). Rounds
+// are named from its name.
 const ruleColumns = `id, user_id,
-	(SELECT g.name FROM recurrings g WHERE g.id = recurring_id), (SELECT g.description FROM recurrings g WHERE g.id = recurring_id),
-	(SELECT g.note FROM recurrings g WHERE g.id = recurring_id), (SELECT g.icon_code FROM recurrings g WHERE g.id = recurring_id),
+	name, description,
+	note, icon_code,
 	type, amount, account_id, to_account_id, category_id, tag_ids, freq, interval_n, weekdays,
 	monthly_mode, month_days, months, month_nth, month_weekday, dates, start_date, end_kind,
 	end_date, end_count, total_count, generated_until, status,
 	created_at, updated_at, goal_id, kind, trial_until,
 	tracked_from, due_notified_until, notify, auto_accept, auto_accepted_until, paused_from, pause_reason, gaps,
 	contact_id, person_name, debt_kind, debt_direction, zero_rounds,
-	recurring_id, paid_by_contact_id, paid_by_person_name, institution_id, debt_plan_id, amount_mode, repays_rule_id`
+	id, paid_by_contact_id, paid_by_person_name, institution_id, debt_plan_id, amount_mode, repays_id`
 
 func scanRule(row pgx.Row) (*Rule, error) {
 	var (
@@ -117,7 +118,7 @@ func scanRule(row pgx.Row) (*Rule, error) {
 }
 
 func getRule(ctx context.Context, q rowQuerier, userID, id uuid.UUID, lock bool) (*Rule, error) {
-	sql := `SELECT ` + ruleColumns + ` FROM recurring_rules WHERE id = $1 AND user_id = $2`
+	sql := `SELECT ` + ruleColumns + ` FROM recurrings WHERE id = $1 AND user_id = $2`
 	if lock {
 		sql += ` FOR UPDATE`
 	}
@@ -169,30 +170,34 @@ func saveRuleTx(ctx context.Context, tx pgx.Tx, r *Rule) error {
 			r.ID, r.forceID = r.forceID, uuid.Nil
 		}
 		args[0] = r.ID
-		if r.RecurringID == uuid.Nil {
-			return fmt.Errorf("save rule: no recurring")
+		// one row is the recurring: it is its own recurring and carries the name (the item save
+		// writes the rest of the recurring's own fields right after)
+		r.RecurringID = r.ID
+		if strings.TrimSpace(r.Name) == "" {
+			return fmt.Errorf("save rule: no name")
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO recurring_rules (id, user_id, type, amount,
+		args[40] = r.Name
+		_, err = tx.Exec(ctx, `INSERT INTO recurrings (id, user_id, type, amount,
 			account_id, to_account_id, category_id, tag_ids, freq, interval_n, weekdays,
 			monthly_mode, month_days, months, month_nth, month_weekday, dates, start_date, end_kind,
 			end_date, end_count, total_count, generated_until, status, goal_id, kind, trial_until,
 			tracked_from, due_notified_until, notify, auto_accept, auto_accepted_until, paused_from, pause_reason, gaps,
 			contact_id, person_name, debt_kind, debt_direction, zero_rounds,
-			recurring_id, paid_by_contact_id, paid_by_person_name, institution_id, debt_plan_id, amount_mode, repays_rule_id)
+			name, paid_by_contact_id, paid_by_person_name, institution_id, debt_plan_id, amount_mode, repays_id)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
 			        $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27,
 			        $28, $29, $30, $31, $32, $33, $34, $35::jsonb, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47)`, args...)
 	} else {
-		_, err = tx.Exec(ctx, `UPDATE recurring_rules SET
+		_, err = tx.Exec(ctx, `UPDATE recurrings SET
 			type = $3, amount = $4, account_id = $5, to_account_id = $6, category_id = $7, tag_ids = $8,
 			freq = $9, interval_n = $10, weekdays = $11, monthly_mode = $12, month_days = $13, months = $14, month_nth = $15,
 			month_weekday = $16, dates = $17, start_date = $18, end_kind = $19, end_date = $20, end_count = $21,
 			total_count = $22, generated_until = $23, status = $24, goal_id = $25, kind = $26, trial_until = $27,
 			tracked_from = $28, due_notified_until = $29, notify = $30, auto_accept = $31, auto_accepted_until = $32, paused_from = $33,
 			pause_reason = $34, gaps = $35::jsonb, contact_id = $36, person_name = $37, debt_kind = $38, debt_direction = $39,
-			zero_rounds = $40, recurring_id = $41, paid_by_contact_id = $42, paid_by_person_name = $43, institution_id = $44,
-			debt_plan_id = $45, amount_mode = $46, repays_rule_id = $47
-			WHERE id = $1 AND user_id = $2`, args...)
+			zero_rounds = $40, paid_by_contact_id = $42, paid_by_person_name = $43, institution_id = $44,
+			debt_plan_id = $45, amount_mode = $46, repays_id = $47
+			WHERE id = $1 AND user_id = $2 AND id = $41`, args...)
 	}
 	if err != nil {
 		return fmt.Errorf("save rule: %w", err)
@@ -241,7 +246,7 @@ func (it *itemRow) filled() bool {
 	return it.TransactionID != nil || it.SavingEntryID != nil || it.DebtEntryID != nil
 }
 
-const itemColumns = `id, user_id, recurring_rule_id, seq, slot, date, draft, edited, manual, archived,
+const itemColumns = `id, user_id, recurring_id, seq, slot, date, draft, edited, manual, archived,
 	produced_at, pending_id, transaction_id, saving_entry_id, cleared_at, auto_created_at, created_at, updated_at,
 	debt_entry_id`
 
@@ -296,11 +301,11 @@ func insertItemTx(ctx context.Context, tx pgx.Tx, it *itemRow) (uuid.UUID, error
 		v := int32(*it.Seq)
 		seq = &v
 	}
-	q := `INSERT INTO recurring_items (id, user_id, recurring_rule_id, seq, slot, date, draft, edited, manual, archived, produced_at,
+	q := `INSERT INTO recurring_items (id, user_id, recurring_id, seq, slot, date, draft, edited, manual, archived, produced_at,
 			pending_id, transaction_id, saving_entry_id, cleared_at, auto_created_at, debt_entry_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`
 	if it.Slot != nil {
-		q += ` ON CONFLICT (recurring_rule_id, slot) WHERE slot IS NOT NULL DO NOTHING`
+		q += ` ON CONFLICT (recurring_id, slot) WHERE slot IS NOT NULL DO NOTHING`
 	}
 	tag, err := tx.Exec(ctx, q, id, it.UserID, it.RuleID, seq, it.Slot, it.Date, draft, it.Edited, it.Manual, it.Archived, it.ProducedAt,
 		it.PendingID, it.TransactionID, it.SavingEntryID, it.ClearedAt, it.AutoCreatedAt, it.DebtEntryID)

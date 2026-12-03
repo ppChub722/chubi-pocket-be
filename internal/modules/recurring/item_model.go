@@ -1,6 +1,7 @@
 package recurring
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -54,7 +55,7 @@ type LineInput struct {
 	AmountMode    *string            `json:"amount_mode"` // fixed | ask (default: ask when no amount is sent)
 	// RepaysRuleID — type expense: this rule pays back the person of that person-paid rule of the
 	// same recurring (repay_paid_by).
-	RepaysRuleID *uuid.UUID  `json:"repays_rule_id"`
+	RepaysRuleID *uuid.UUID  `json:"repays_id"`
 	Source       SourceInput `json:"source"`
 	ToAccountID  *uuid.UUID  `json:"to_account_id"`
 	DebtKind     *string     `json:"debt_kind"` // debt: debt (borrow / lend) | repayment (default)
@@ -160,7 +161,7 @@ type Line struct {
 	// shown, not filled.
 	PrefillHint  *float64           `json:"prefill_hint"`
 	Action       string             `json:"action"` // expense | income | transfer | saving | paid_by | repay_paid_by | repay | collect | borrow | lend
-	RepaysRuleID *uuid.UUID         `json:"repays_rule_id"`
+	RepaysRuleID *uuid.UUID         `json:"repays_id"`
 	Source       LineSource         `json:"source"`
 	Account      *shared.AccountRef `json:"account"`
 	PaidBy       *shared.PersonRef  `json:"paid_by"`
@@ -195,7 +196,7 @@ type Line struct {
 }
 
 type NextRound struct {
-	RecurringRuleID uuid.UUID `json:"recurring_rule_id"`
+	RecurringRuleID uuid.UUID `json:"recurring_id"`
 	Date            string    `json:"date"`
 	Amount          *float64  `json:"amount"`
 	DaysUntil       int       `json:"days_until"`
@@ -296,7 +297,7 @@ type ItemPage struct {
 	// empty = self-made (ตั้งเอง).
 	Touches         []Touch                `json:"touches"`
 	Plan            *PlanView              `json:"plan"` // the plan of its first plan rule
-	Lines           []Line                 `json:"rules"`
+	Lines           []Line                 `json:"-"` // its one template: flattened into the JSON (MarshalJSON)
 	Stats           ItemStats              `json:"stats"`
 	DueCount        int                    `json:"due_count"`
 	Next            *NextRound             `json:"next"`
@@ -344,7 +345,7 @@ type RecurringSummary struct {
 	MonthTotal float64            `json:"month_total"`
 	Next       *NextRound         `json:"next"`
 	// CurrentOccurrence — the round a transaction links to now: the oldest due one over the lines,
-	// else the nearest upcoming one (its line in recurring_rule_id); null when none is near.
+	// else the nearest upcoming one (its line in recurring_id); null when none is near.
 	CurrentOccurrence *Occurrence `json:"current_occurrence"`
 	DueCount          int         `json:"due_count"`
 	EndingSoon        bool        `json:"ending_soon"`
@@ -366,4 +367,35 @@ type RecurringDeleteResult struct {
 	ID              uuid.UUID              `json:"id"`
 	AccountBalances []shared.WalletBalance `json:"account_balances"`
 	Effects         shared.Effects         `json:"effects"`
+}
+
+// MarshalJSON — a recurring IS its template (rules dropped 2026-12-01): the template's fields sit
+// next to the recurring's own; where both have a key (id, status, counts …) the recurring's wins.
+func (p ItemPage) MarshalJSON() ([]byte, error) {
+	type page ItemPage
+	type template struct{ Line }
+	var l Line
+	if len(p.Lines) > 0 {
+		l = p.Lines[0]
+	}
+	return json.Marshal(struct {
+		page
+		template
+	}{page(p), template{l}})
+}
+
+// UnmarshalJSON — the reverse (tests, internal callers): Lines = the one template.
+func (p *ItemPage) UnmarshalJSON(b []byte) error {
+	type page ItemPage
+	var pg page
+	if err := json.Unmarshal(b, &pg); err != nil {
+		return err
+	}
+	var l Line
+	if err := json.Unmarshal(b, &l); err != nil {
+		return err
+	}
+	*p = ItemPage(pg)
+	p.Lines = []Line{l}
+	return nil
 }

@@ -206,7 +206,7 @@ func (h *Handler) Items(c *gin.Context) {
 		response.Validation(c, "Invalid kind", apierr.Field("kind", apierr.FieldInvalid))
 		return
 	}
-	ruleID, ok := optionalID(c, "recurring_rule_id") // one line
+	ruleID, ok := optionalID(c, "recurring_id") // one line
 	if !ok {
 		return
 	}

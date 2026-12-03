@@ -69,38 +69,11 @@ func (s *Service) ListRules(ctx context.Context, userID uuid.UUID, f RuleFilter,
 	if err != nil {
 		return nil, err
 	}
-	var or []string
-	args := []any{userID}
-	add := func(col string, v any) {
-		args = append(args, v)
-		or = append(or, fmt.Sprintf("%s = $%d", col, len(args)))
-	}
-	if f.AccountID != nil {
-		add("r.account_id", *f.AccountID)
-	}
-	if f.ToAccountID != nil {
-		add("r.to_account_id", *f.ToAccountID)
-	}
-	if f.GoalID != nil {
-		add("r.goal_id", *f.GoalID)
-	}
-	if f.ContactID != nil {
-		add("r.contact_id", *f.ContactID)
-	}
-	if f.InstitutionID != nil {
-		add("r.institution_id", *f.InstitutionID)
-	}
-	if f.DebtPlanID != nil {
-		add("r.debt_plan_id", *f.DebtPlanID)
-	}
-	if f.DebtKey != "" {
-		args = append(args, f.DebtKey)
-		or = append(or, fmt.Sprintf("(r.type = 'debt' AND r.debt_plan_id IS NULL AND %s = $%d)", ruleKeySQL, len(args)))
-	}
+	where, args := f.where([]any{userID})
 	rows, err := s.db.Query(ctx, `WITH m AS (SELECT r.id, ROW_NUMBER() OVER (ORDER BY g.created_at, g.id, r.created_at, r.id) AS n
-			FROM recurring_rules r JOIN recurrings g ON g.id = r.recurring_id
-			WHERE r.user_id = $1 AND r.status <> 'archived' AND g.status <> 'archived' AND (`+strings.Join(or, " OR ")+`))
-		SELECT `+ruleColumns+` FROM recurring_rules JOIN m USING (id) ORDER BY m.n`, args...)
+			FROM recurrings r JOIN recurrings g ON g.id = r.id
+			WHERE r.user_id = $1 AND r.status <> 'archived' AND g.status <> 'archived' AND `+where+`)
+		SELECT `+ruleColumns+` FROM recurrings JOIN m USING (id) ORDER BY m.n`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("rules: %w", err)
 	}
@@ -130,7 +103,7 @@ func (s *Service) ListRules(ctx context.Context, userID uuid.UUID, f RuleFilter,
 	}
 	heads := map[uuid.UUID]RecurringBrief{}
 	hrows, err := s.db.Query(ctx, `SELECT g.id, g.name, g.icon_code, g.tracking_type, g.status,
-		(SELECT COUNT(*) FROM recurring_rules x WHERE x.recurring_id = g.id)
+		(SELECT COUNT(*) FROM recurrings x WHERE x.id = g.id)
 		FROM recurrings g WHERE g.user_id = $1 AND g.id = ANY($2)`, userID, uniqueIDs(ids))
 	if err != nil {
 		return nil, fmt.Errorf("rule groups: %w", err)
@@ -184,11 +157,9 @@ func (s *Service) CreateRule(ctx context.Context, userID uuid.UUID, in RuleCreat
 
 // ---- handlers ----
 
-func (h *Handler) ListRules(c *gin.Context) {
-	uid, ok := user(c)
-	if !ok {
-		return
-	}
+// pageFilter — a wallet / goal / debt page's filter from the query (account_id, to_account_id,
+// goal_id, contact_id, institution_id, debt_plan_id, debt_key); empty when none is sent.
+func pageFilter(c *gin.Context) (RuleFilter, bool) {
 	var f RuleFilter
 	for _, p := range []struct {
 		name string
@@ -197,16 +168,28 @@ func (h *Handler) ListRules(c *gin.Context) {
 		{"institution_id", &f.InstitutionID}, {"debt_plan_id", &f.DebtPlanID}} {
 		id, ok := optionalID(c, p.name)
 		if !ok {
-			return
+			return f, false
 		}
 		*p.dst = id
 	}
 	if k := c.Query("debt_key"); k != "" {
 		if _, err := shared.ParseDebtKey(k); err != nil && !strings.HasPrefix(k, "i:") {
 			response.Validation(c, "Invalid debt_key", apierr.Field("debt_key", apierr.FieldInvalid))
-			return
+			return f, false
 		}
 		f.DebtKey = k
+	}
+	return f, true
+}
+
+func (h *Handler) ListRules(c *gin.Context) {
+	uid, ok := user(c)
+	if !ok {
+		return
+	}
+	f, ok := pageFilter(c)
+	if !ok {
+		return
 	}
 	if f.empty() {
 		response.Validation(c, "Send at least one filter", apierr.Field("account_id", apierr.FieldRequired))
@@ -227,4 +210,37 @@ func (h *Handler) CreateRule(c *gin.Context) {
 	}
 	out, err := h.service.CreateRule(c.Request.Context(), uid, in, tz(c))
 	reply(c, http.StatusCreated, out, err)
+}
+
+// where — the filter as one SQL condition over alias r (ANY given column matches), its values
+// appended to args.
+func (f RuleFilter) where(args []any) (string, []any) {
+	var or []string
+	add := func(col string, v any) {
+		args = append(args, v)
+		or = append(or, fmt.Sprintf("%s = $%d", col, len(args)))
+	}
+	if f.AccountID != nil {
+		add("r.account_id", *f.AccountID)
+	}
+	if f.ToAccountID != nil {
+		add("r.to_account_id", *f.ToAccountID)
+	}
+	if f.GoalID != nil {
+		add("r.goal_id", *f.GoalID)
+	}
+	if f.ContactID != nil {
+		add("r.contact_id", *f.ContactID)
+	}
+	if f.InstitutionID != nil {
+		add("r.institution_id", *f.InstitutionID)
+	}
+	if f.DebtPlanID != nil {
+		add("r.debt_plan_id", *f.DebtPlanID)
+	}
+	if f.DebtKey != "" {
+		args = append(args, f.DebtKey)
+		or = append(or, fmt.Sprintf("(r.type = 'debt' AND r.debt_plan_id IS NULL AND %s = $%d)", ruleKeySQL, len(args)))
+	}
+	return "(" + strings.Join(or, " OR ") + ")", args
 }

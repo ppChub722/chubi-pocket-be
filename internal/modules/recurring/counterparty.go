@@ -22,7 +22,7 @@ type CounterpartyItem struct {
 func (s *Service) CounterpartyItems(ctx context.Context, userID uuid.UUID, key string) (any, error) {
 	out := []CounterpartyItem{}
 	rows, err := s.db.Query(ctx, `SELECT `+itemRecordColumns+` FROM recurrings g WHERE user_id = $1
-		AND status <> 'archived' AND EXISTS (SELECT 1 FROM recurring_rules r WHERE r.recurring_id = g.id AND r.type = 'debt'
+		AND status <> 'archived' AND EXISTS (SELECT 1 FROM recurrings r WHERE r.id = g.id AND r.type = 'debt'
 			AND `+ruleKeySQL+` = $2) ORDER BY created_at DESC, id`, userID, key)
 	if err != nil {
 		return nil, fmt.Errorf("counterparty items: %w", err)

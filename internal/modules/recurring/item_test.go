@@ -63,98 +63,6 @@ func (f *recFix) expenseRule(amount float64, schedule map[string]any) map[string
 		"source": map[string]any{"account_id": f.wallet}, "schedule": schedule}
 }
 
-// One recurring, several rules: each its own type, source, amount and schedule; rules are added,
-// edited, paused and deleted on their own; the last one stays.
-func TestRecurringRules(t *testing.T) {
-	f := newRecFix(t)
-	body := map[string]any{"name": "ค่าเช่า", "tracking_type": "bill", "rules": []any{
-		f.expenseRule(6000, f.monthly(1, f.day(-40), nil)),
-		map[string]any{"type": "income", "amount": 500, "source": map[string]any{"account_id": f.wallet},
-			"schedule": map[string]any{"freq": "weekly", "interval": 1, "weekdays": []int{6}, "start_date": f.day(-10)}},
-	}}
-	var p ItemPage
-	f.do("POST", "/recurring", "createRecurring", body, http.StatusCreated, &p)
-	if len(p.Lines) != 2 || p.Lines[0].ID != p.ID || p.TrackingType != "bill" || p.Status != "active" || len(p.Touches) != 0 {
-		t.Fatalf("created = %+v", p)
-	}
-	if p.Lines[0].Type != TypeExpense || p.Lines[0].Category == nil || p.Lines[1].Type != TypeIncome || p.Lines[1].Category != nil ||
-		p.Lines[0].Seq != 1 || p.Lines[1].Seq != 2 {
-		t.Errorf("rules = %+v / %+v", p.Lines[0], p.Lines[1])
-	}
-	second := p.Lines[1].ID
-
-	// the list shows the recurring once, self-made; tracking_type filters
-	var list SummaryList
-	f.do("GET", "/recurring", "listRecurring", nil, 200, &list)
-	if len(list.Data) != 1 || list.Data[0].LinesCount != 2 || list.Data[0].Amount != nil || list.Data[0].Related {
-		t.Fatalf("list = %+v", list.Data)
-	}
-	f.do("GET", "/recurring?tracking_type=subscription", "listRecurring", nil, 200, &list)
-	if len(list.Data) != 0 {
-		t.Errorf("tracking filter = %+v", list.Data)
-	}
-	f.do("GET", "/recurring?tracking_type=nope", "listRecurring", nil, 400, nil)
-
-	// rename: the rounds take the recurring's name; pause one rule: the recurring stays active
-	f.do("PUT", "/recurring/"+p.ID.String(), "updateRecurring", map[string]any{"name": "ค่าบ้าน", "tracking_type": "bill"}, 200, &p)
-	if p.Name != "ค่าบ้าน" || len(p.Lines) != 2 {
-		t.Errorf("rename = %s, %d rules", p.Name, len(p.Lines))
-	}
-	if r, _ := getRule(f.ctx, f.pool, f.me, second, false); r == nil || r.Name != "ค่าบ้าน" {
-		t.Errorf("a rule reads its recurring's name: %+v", r)
-	}
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules/"+second.String()+"/pause", "pauseRecurringRule", nil, 200, &p)
-	if p.Status != "active" || p.Lines[1].Status != "paused" {
-		t.Errorf("after rule pause: recurring %s rule %s", p.Status, p.Lines[1].Status)
-	}
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules/"+p.ID.String()+"/pause", "pauseRecurringRule", nil, 200, &p)
-	if p.Status != "paused" {
-		t.Errorf("both rules paused: recurring %s", p.Status)
-	}
-	f.do("POST", "/recurring/"+p.ID.String()+"/resume", "resumeRecurring", nil, 200, &p)
-	if p.Status != "active" || p.Lines[0].Status != "active" || p.Lines[1].Status != "active" {
-		t.Errorf("resume: %s / %s / %s", p.Status, p.Lines[0].Status, p.Lines[1].Status)
-	}
-
-	// add a rule (several days a month), edit it (a full replace), delete it; the last rule can't go
-	sc := map[string]any{"freq": "monthly", "interval": 1, "month_days": []int{8, 16, -1}, "start_date": f.day(0)}
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules", "addRecurringRule", f.expenseRule(99, sc), 200, &p)
-	if len(p.Lines) != 3 || len(p.Lines[2].Schedule.MonthDays) != 3 {
-		t.Fatalf("rules after add = %d %+v", len(p.Lines), p.Lines[len(p.Lines)-1].Schedule)
-	}
-	third := p.Lines[2].ID
-	edit := f.expenseRule(120, nil)
-	delete(edit, "schedule")
-	f.do("PUT", "/recurring/"+p.ID.String()+"/rules/"+third.String(), "updateRecurringRule", edit, 200, &p)
-	if *p.Lines[2].Amount != 120 || p.Lines[2].Schedule.Freq != "monthly" {
-		t.Errorf("rule edit = %+v", p.Lines[2])
-	}
-	bad := f.expenseRule(1, nil)
-	delete(bad, "schedule")
-	bad["source"] = map[string]any{"account_id": f.wallet, "paid_by": map[string]any{"person_name": "x"}}
-	f.do("PUT", "/recurring/"+p.ID.String()+"/rules/"+third.String(), "updateRecurringRule", bad, 400, nil)
-	f.do("DELETE", "/recurring/"+p.ID.String()+"/rules/"+third.String(), "deleteRecurringRule", nil, 200, &p)
-	f.do("DELETE", "/recurring/"+p.ID.String()+"/rules/"+second.String(), "deleteRecurringRule", nil, 200, &p)
-	raw := f.do("DELETE", "/recurring/"+p.ID.String()+"/rules/"+p.ID.String(), "deleteRecurringRule", nil, 409, nil)
-	if !contains(raw, "RECURRING_LAST_REMINDER") {
-		t.Errorf("last rule: %s", raw)
-	}
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules/"+uuid.NewString()+"/occurrences/"+f.day(0)+"/skip", "skipRecurringOccurrence", nil, 404, nil)
-
-	// rounds of every rule in one list
-	var rounds ItemList
-	f.do("GET", "/recurring/"+p.ID.String()+"/items?tab=produced", "listRecurringRuleItems", nil, 200, &rounds)
-	for _, r := range rounds.Data {
-		if r.RuleID != p.ID || r.Recurring == nil || r.Recurring.ID != p.ID {
-			t.Errorf("round %+v not of the recurring", r)
-		}
-	}
-
-	// delete the recurring: what it wrote stays
-	f.do("DELETE", "/recurring/"+p.ID.String(), "deleteRecurring", nil, 200, nil)
-	f.do("GET", "/recurring/"+p.ID.String(), "getRecurring", nil, 404, nil)
-}
-
 // A person-paid rule (คนจ่ายแทน): each round = my expense without wallet money + my debt to that
 // person, through one จ่ายแทน paper; the debt row belongs to the recurring.
 func TestRecurringPaidByLine(t *testing.T) {
@@ -168,7 +76,7 @@ func TestRecurringPaidByLine(t *testing.T) {
 		t.Fatalf("rule = %+v", p.Lines[0])
 	}
 	var res ItemWriteResult
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
+	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
 		map[string]any{}, 200, &res)
 	if res.Item.Status != StatusDone || res.Item.Transaction == nil {
 		t.Fatalf("round = %+v", res.Item)
@@ -260,7 +168,7 @@ func TestDebtPlan(t *testing.T) {
 		t.Fatalf("plan recurring = %+v plan %+v rule %+v", p, p.Plan, ln)
 	}
 	var res ItemWriteResult
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
+	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
 		map[string]any{}, 200, &res)
 	f.do("GET", "/recurring/"+p.ID.String(), "getRecurring", nil, 200, &p)
 	if p.Plan.Done != 1 || p.Plan.Chain[0].Status != "paid" || p.Lines[0].Counterparty.Net != 8000 {
@@ -391,7 +299,7 @@ func TestCardPlanAndBill(t *testing.T) {
 	}
 	before := f.balance()
 	var res ItemWriteResult
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules/"+p.Lines[0].ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
+	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
 		map[string]any{"amount": 5595}, 200, &res)
 	var cardBal float64
 	_ = f.pool.QueryRow(f.ctx, `SELECT balance::float8 FROM accounts WHERE id = $1`, card).Scan(&cardBal)
@@ -431,10 +339,10 @@ func TestCardSummaryAndPrefill(t *testing.T) {
 		"to_account_id": card, "amount_mode": "ask", "source": map[string]any{"account_id": f.wallet},
 		"schedule": f.monthly(f.today.Day(), f.day(0), nil)}}}, http.StatusCreated, &p)
 	var res ItemWriteResult
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules/"+p.Lines[0].ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
+	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
 		map[string]any{"bill_diff": map[string]any{"amount": 0, "category": "other"}}, 400, nil)
 	// the actual bill was ฿200 more: booked on the card (asked, never automatic), the transfer as typed
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules/"+p.Lines[0].ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
+	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
 		map[string]any{"amount": 5795, "bill_diff": map[string]any{"amount": 200, "category": "other"}}, 200, &res)
 	var diffs int
 	_ = f.pool.QueryRow(f.ctx, `SELECT count(*) FROM transactions WHERE account_id = $1 AND type = 'expense' AND amount = 200 AND date = $2`,
@@ -448,12 +356,13 @@ func TestCardSummaryAndPrefill(t *testing.T) {
 	}
 }
 
-// ค่าไฟ: the partner pays the bill (paid_by: my expense + my debt) and I pay them back on the 1st
-// (repay_paid_by: a debt repayment of that round's amount, not an expense).
+// ค่าไฟ as two recurrings (one template each since 2026-12-01): the partner pays the bill
+// (paid_by: my expense + my debt) and "คืนแฟน" pays them back on the 1st (repay_paid_by via
+// repays_id: a debt repayment of that round's amount, not an expense).
 func TestRepayPaidBy(t *testing.T) {
 	f := newRecFix(t)
 	f.seedCategories()
-	var p ItemPage
+	var p, back ItemPage
 	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ค่าไฟ", "rules": []any{map[string]any{"type": "expense",
 		"category_id": f.food, "amount_mode": "ask", "source": map[string]any{"paid_by": map[string]any{"person_name": "แฟน"}},
 		"schedule": f.monthly(f.today.Day(), f.day(0), nil)}}}, http.StatusCreated, &p)
@@ -461,17 +370,17 @@ func TestRepayPaidBy(t *testing.T) {
 	if p.Lines[0].Action != ActionPaidBy {
 		t.Fatalf("paid_by rule = %+v", p.Lines[0])
 	}
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules", "addRecurringRule", map[string]any{"type": "expense", "repays_rule_id": partner,
-		"source": map[string]any{"account_id": f.wallet}, "schedule": f.monthly(f.today.Day(), f.day(0), nil)}, 200, &p)
-	if len(p.Lines) != 2 || p.Lines[1].Action != ActionRepayPaidBy || p.Lines[1].RepaysRuleID == nil || p.Lines[1].AmountMode != "follow" {
-		t.Fatalf("payback rule = %+v", p.Lines)
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "คืนแฟน", "rules": []any{map[string]any{"type": "expense",
+		"repays_id": partner, "source": map[string]any{"account_id": f.wallet},
+		"schedule": f.monthly(f.today.Day(), f.day(0), nil)}}}, http.StatusCreated, &back)
+	if back.Lines[0].Action != ActionRepayPaidBy || back.Lines[0].RepaysRuleID == nil || back.Lines[0].AmountMode != "follow" {
+		t.Fatalf("payback = %+v", back.Lines)
 	}
-	payback := p.Lines[1].ID
 	var res ItemWriteResult
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules/"+partner.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
+	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
 		map[string]any{"amount": 1150}, 200, &res)
 	before := f.balance()
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules/"+payback.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
+	f.do("POST", "/recurring/"+back.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
 		map[string]any{}, 200, &res)
 	var expenses float64
 	_ = f.pool.QueryRow(f.ctx, `SELECT COALESCE(SUM(t.amount), 0)::float8 FROM transactions t JOIN categories c ON c.id = t.category_id
@@ -479,103 +388,38 @@ func TestRepayPaidBy(t *testing.T) {
 	if f.balance() != before-1150 || expenses != 1150 {
 		t.Errorf("payback: wallet %v → %v, expenses %v (want 1150 once)", before, f.balance(), expenses)
 	}
-	// a payback needs a person-paid rule of the same recurring
-	f.do("POST", "/recurring/"+p.ID.String()+"/rules", "addRecurringRule", map[string]any{"type": "expense", "repays_rule_id": payback,
-		"source": map[string]any{"account_id": f.wallet}, "schedule": f.monthly(f.today.Day(), f.day(0), nil)}, 400, nil)
+	// a payback needs a person-paid recurring
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "x", "rules": []any{map[string]any{"type": "expense",
+		"repays_id": back.ID, "source": map[string]any{"account_id": f.wallet},
+		"schedule": f.monthly(f.today.Day(), f.day(0), nil)}}}, 400, nil)
 }
 
-// Rules live everywhere: a wallet / goal / person page pulls the rules whose columns touch it,
-// grouped by recurring; a rule made from such a page goes into a new recurring or an existing one.
-func TestRulesEverywhere(t *testing.T) {
-	f := newRecFix(t)
-	f.seedCategories()
-	other := testdb.Account(t, f.pool, f.me)
-	goal := uuid.New()
-	f.exec(`INSERT INTO saving_goals (id, user_id, name, target_amount, status) VALUES ($1, $2, 'เที่ยวญี่ปุ่น', 60000, 'active')`, goal, f.me)
-	// Netflix: rule 1 from my wallet, rule 2 from the other
-	var nf ItemPage
-	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "Netflix", "tracking_type": "subscription", "rules": []any{
-		f.expenseRule(300, f.monthly(4, f.day(0), nil)),
-		map[string]any{"type": "expense", "category_id": f.food, "amount": 200, "source": map[string]any{"account_id": other},
-			"schedule": f.monthly(5, f.day(0), nil)},
-	}}, http.StatusCreated, &nf)
-	// from the goal page: a new recurring named for it, then a second wallet into the same one
-	save := func(from uuid.UUID, amount float64) map[string]any {
-		return map[string]any{"type": "saving", "goal_id": goal, "amount": amount, "source": map[string]any{"account_id": from},
-			"schedule": f.monthly(26, f.day(0), nil)}
-	}
-	var g ItemPage
-	f.do("POST", "/recurring-rules", "createRecurringRule", map[string]any{"new_recurring": map[string]any{"name": "ออมเป้าเที่ยว",
-		"tracking_type": "saving"}, "rule": save(f.wallet, 2000)}, http.StatusCreated, &g)
-	f.do("POST", "/recurring-rules", "createRecurringRule", map[string]any{"recurring_id": g.ID, "rule": save(other, 1000)},
-		http.StatusCreated, &g)
-	if len(g.Lines) != 2 || len(g.Touches) != 1 || g.Touches[0].Kind != "goal" || g.Lines[0].EndText == nil {
-		t.Fatalf("goal recurring = %+v", g)
-	}
-	f.do("POST", "/recurring-rules", "createRecurringRule", map[string]any{"rule": save(f.wallet, 1)}, 400, nil)
-
-	// the wallet page: Netflix rule 1 + the goal saving from my wallet, each under its recurring
-	var wl RuleGroupList
-	f.do("GET", "/recurring-rules?account_id="+f.wallet.String()+"&to_account_id="+f.wallet.String(), "listRecurringRules", nil, 200, &wl)
-	if len(wl.Data) != 2 || wl.Data[0].Recurring.ID != nf.ID || wl.Data[0].Recurring.RulesCount != 2 || len(wl.Data[0].Rules) != 1 ||
-		*wl.Data[0].Rules[0].Amount != 300 || wl.Data[1].Recurring.ID != g.ID || len(wl.Data[1].Rules) != 1 {
-		t.Fatalf("wallet page = %+v", wl.Data)
-	}
-	// the goal page: one group, both rules
-	var gl RuleGroupList
-	f.do("GET", "/recurring-rules?goal_id="+goal.String(), "listRecurringRules", nil, 200, &gl)
-	if len(gl.Data) != 1 || len(gl.Data[0].Rules) != 2 || gl.Data[0].MonthTotal != 3000 {
-		t.Fatalf("goal page = %+v", gl.Data)
-	}
-	f.do("GET", "/recurring-rules", "listRecurringRules", nil, 400, nil)
-
-	// a person page by its key; the list's sections
-	var pp ItemPage
-	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "จ่ายแฟน", "rules": []any{map[string]any{"type": "debt",
-		"counterparty": map[string]any{"person_name": "แฟน"}, "debt_direction": "received", "amount": 4000,
-		"source": map[string]any{"account_id": f.wallet}, "schedule": f.monthly(-1, f.day(0), nil)}}}, http.StatusCreated, &pp)
-	var dl RuleGroupList
-	f.do("GET", "/recurring-rules?debt_key=n:แฟน", "listRecurringRules", nil, 200, &dl)
-	if len(dl.Data) != 1 || dl.Data[0].Recurring.ID != pp.ID || dl.Data[0].Rules[0].EndText == nil {
-		t.Fatalf("person page = %+v", dl.Data)
-	}
-	var list SummaryList
-	f.do("GET", "/recurring", "listRecurring", nil, 200, &list)
-	related := map[uuid.UUID]bool{}
-	for _, r := range list.Data {
-		related[r.ID] = r.Related
-	}
-	if related[nf.ID] || !related[g.ID] || !related[pp.ID] {
-		t.Errorf("sections = %v", related)
-	}
-}
-
-// The switches: a rule without its own takes the user's defaults (the settings page's รายการประจำ
-// row); an asked amount never auto-accepts.
+// The switches: a recurring without its own takes the user's defaults (the settings page's
+// รายการประจำ row); an asked amount never auto-accepts.
 func TestRuleSwitchDefaults(t *testing.T) {
 	f := newRecFix(t)
 	f.seedCategories()
 	f.exec(`UPDATE users SET recurring_auto_accept_default = TRUE, recurring_notify_default = FALSE WHERE id = $1`, f.me)
 	before := f.balance()
-	var p ItemPage
+	var p, q ItemPage
 	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ค่าน้ำ", "rules": []any{
-		f.expenseRule(150, f.monthly(f.today.Day(), f.day(0), nil)),
+		f.expenseRule(150, f.monthly(f.today.Day(), f.day(0), nil))}}, http.StatusCreated, &p)
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ค่าไฟ", "rules": []any{
 		map[string]any{"type": "expense", "category_id": f.food, "amount_mode": "ask", "auto_accept": true, "notify": true,
-			"source": map[string]any{"account_id": f.wallet}, "schedule": f.monthly(f.today.Day(), f.day(0), nil)},
-	}}, http.StatusCreated, &p)
-	if !p.Lines[0].AutoAcceptOn || p.Lines[0].NotifyOn || p.Lines[1].AutoAcceptOn || p.Lines[1].AutoAccept != nil || !p.Lines[1].NotifyOn {
-		t.Fatalf("switches = %+v / %+v", p.Lines[0], p.Lines[1])
+			"source": map[string]any{"account_id": f.wallet}, "schedule": f.monthly(f.today.Day(), f.day(0), nil)}}}, http.StatusCreated, &q)
+	if !p.Lines[0].AutoAcceptOn || p.Lines[0].NotifyOn || q.Lines[0].AutoAcceptOn || q.Lines[0].AutoAccept != nil || !q.Lines[0].NotifyOn {
+		t.Fatalf("switches = %+v / %+v", p.Lines[0], q.Lines[0])
 	}
-	if f.balance() != before-150 || p.DueCount != 1 {
-		t.Errorf("auto-accepted by default: balance %v → %v, due %d (the asked one waits)", before, f.balance(), p.DueCount)
+	if f.balance() != before-150 || q.DueCount != 1 {
+		t.Errorf("auto-accepted by default: balance %v → %v, due %d (the asked one waits)", before, f.balance(), q.DueCount)
 	}
-	// a round coming due later: one notice, from the asked rule only (the other's notify is off)
-	f.exec(`UPDATE recurring_rules SET due_notified_until = start_date - 1, auto_accepted_until = start_date WHERE recurring_id = $1`, p.ID)
+	// a round coming due later: one notice, from the asked one only (the other's notify is off)
+	f.exec(`UPDATE recurrings SET due_notified_until = start_date - 1, auto_accepted_until = start_date WHERE id IN ($1, $2)`, p.ID, q.ID)
 	if err := f.svc.DueCheck(f.ctx, f.me, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, count := f.notices("recurring_due"); count != 1 {
-		t.Errorf("notice count = %d, want 1 (the asked rule's round)", count)
+		t.Errorf("notice count = %d, want 1 (the asked one's round)", count)
 	}
 }
 

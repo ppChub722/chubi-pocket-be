@@ -220,10 +220,10 @@ func loadRowFacts(ctx context.Context, q shared.Querier, callerID uuid.UUID, ids
 		       u.display_name, `+shared.AvatarSQL("u.id", "NULL")+`,
 		       peer.id, peer.account_id, c.system_kind, pc.system_kind,
 		       de.counterparty_contact_id, de.counterparty_person_name, de.direction, de.paid, de.kind,
-		       ri.id, ri.user_id, ri.seq, rr.id, (SELECT g.name FROM recurrings g WHERE g.id = rr.recurring_id), (SELECT g.icon_code FROM recurrings g WHERE g.id = rr.recurring_id), rr.total_count, rr.recurring_id
+		       ri.id, ri.user_id, ri.seq, rr.id, rr.name, rr.icon_code, rr.total_count, rr.id
 		FROM transactions t
 		LEFT JOIN recurring_items ri ON ri.transaction_id = t.id
-		LEFT JOIN recurring_rules rr ON rr.id = ri.recurring_rule_id
+		LEFT JOIN recurrings rr ON rr.id = ri.recurring_id
 		LEFT JOIN personal_debts de ON de.id = t.source_personal_debt_id
 		JOIN users u ON u.id = t.user_id
 		LEFT JOIN accounts a ON a.id = t.account_id

@@ -1,6 +1,7 @@
 package recurring
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,16 +17,38 @@ import (
 // Routes of the recurring ITEMS (0.4.3): /recurring/{id} = the item, /recurring/{id}/rules/{rule_id}
 // = one of its lines, rounds addressed by line + slot.
 
+// bindItem — one body is the recurring and its template (rules dropped 2026-12-01): the template's
+// fields sit next to name / description / note / icon_code / tracking_type.
 func bindItem(c *gin.Context) (RecurringInput, bool) {
 	var in RecurringInput
-	keys, ok := bind(c, &in)
-	if !ok {
+	raw, err := c.GetRawData()
+	if err == nil && len(raw) == 0 {
+		raw = []byte("{}")
+	}
+	var li LineInput
+	if err == nil {
+		err = json.Unmarshal(raw, &in)
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &li)
+	}
+	var keys map[string]json.RawMessage
+	if err == nil {
+		keys, err = presence(raw)
+	}
+	if err != nil {
+		response.BindError(c, err)
 		return in, false
 	}
-	in.present = map[string]bool{}
+	in.present = map[string]bool{"rules": true}
 	for k := range keys {
 		in.present[k] = true
 	}
+	// the old body shape {name, rules: [one rule]} still reads (internal callers, tests)
+	if _, old := keys["rules"]; old && len(in.Lines) == 1 {
+		return in, true
+	}
+	in.Lines = []LineInput{li}
 	return in, true
 }
 
@@ -50,6 +73,11 @@ func (h *Handler) ListRecurring(c *gin.Context) {
 		return
 	}
 	var hint PickerHint
+	if f, ok := pageFilter(c); !ok {
+		return
+	} else if !f.empty() {
+		hint.Page = &f
+	}
 	if id, ok := optionalID(c, "category_id"); !ok {
 		return
 	} else {
@@ -511,4 +539,13 @@ func (h *Handler) CardSummary(c *gin.Context) {
 	}
 	out, err := h.service.CardSummaryOf(c.Request.Context(), uid, id, tz(c))
 	reply(c, http.StatusOK, out, err)
+}
+
+// Self — a round / extend route of a recurring without the old /rules/{rule_id} segment (rules
+// dropped 2026-12-01): the recurring is its own one rule.
+func Self(h gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Params = append(c.Params, gin.Param{Key: "rule_id", Value: c.Param("id")})
+		h(c)
+	}
 }

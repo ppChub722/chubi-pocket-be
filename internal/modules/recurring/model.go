@@ -264,7 +264,7 @@ type LinkedTx struct {
 // from the rule (id null, stored false), addressed by rule_id + slot.
 type Item struct {
 	ID            *uuid.UUID            `json:"id"`
-	RuleID        uuid.UUID             `json:"recurring_rule_id"`
+	RuleID        uuid.UUID             `json:"recurring_id"`
 	Slot          string                `json:"slot"` // the occurrence's original date
 	Stored        bool                  `json:"stored"`
 	AutoCreated   bool                  `json:"auto_created"`

@@ -3962,6 +3962,13 @@ paths:
         - { name: status, in: query, schema: { type: string, enum: [current, archived, all] } }
         - { name: for_type, in: query, description: 'THE PICKER: only ACTIVE settings of this money type (a transaction of that type can link to them); each row''s current_occurrence says which occurrence it would take (null = none now).', schema: { type: string, enum: [expense, income, transfer] } }
         - { name: tracking_type, in: query, description: 'Only recurrings of this tracking type (the list chips).', schema: { $ref: '#/components/schemas/RecurringTrackingType' } }
+        - { name: account_id, in: query, description: 'A wallet page (send to_account_id too): recurrings whose columns touch it (was GET /recurring-rules, 2026-12-01).', schema: { $ref: '#/components/schemas/Uuid' } }
+        - { name: to_account_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
+        - { name: goal_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
+        - { name: contact_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
+        - { name: institution_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
+        - { name: debt_plan_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
+        - { name: debt_key, in: query, description: 'A debt page: c: / n: / i: key.', schema: { type: string } }
         - { name: category_id, in: query, description: 'Picker hint (with for_type): the transaction''s category; settings with it are likely: true and first.', schema: { $ref: '#/components/schemas/Uuid' } }
         - { name: amount, in: query, description: 'Picker hint (with for_type): the transaction''s amount; settings within ±5% are likely: true and first.', schema: { type: number, exclusiveMinimum: 0 } }
       responses:
@@ -4000,48 +4007,6 @@ paths:
       x-breaking: New.
       x-used-by:
         - { page: recurring-detail, calls: 1 }
-  /recurring-rules:
-    get:
-      tags: [Recurring]
-      summary: The rules that touch a page
-      operationId: listRecurringRules
-      description: 'A wallet / goal / debt page''s rules (spec §3): rules (not archived, of a recurring not archived) where ANY given column matches; a wallet page sends account_id and to_account_id with its id. Grouped by recurring (oldest first), each group''s rules in Rule n order. 400 without a filter.'
-      parameters:
-        - { name: account_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
-        - { name: to_account_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
-        - { name: goal_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
-        - { name: contact_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
-        - { name: institution_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
-        - { name: debt_plan_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
-        - { name: debt_key, in: query, description: 'A debt page''s key (c: / n: / i:): debt rules of that counterparty (plan rules aside).', schema: { type: string } }
-      responses:
-        '200':
-          description: The groups.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/RecurringRuleGroupList' }
-        '400': { $ref: '#/components/responses/ValidationError' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-    post:
-      tags: [Recurring]
-      summary: Create a rule from a wallet / goal / debt page
-      operationId: createRecurringRule
-      description: 'Into an existing recurring (recurring_id) or a new one (new_recurring, named for the page). The page prefills its own field (goal_id, account_id, counterparty, debt_plan_id, to_account_id).'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/RecurringRuleCreateInput' }
-      responses:
-        '201':
-          description: The recurring page.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/RecurringItemPage' }
-        '400': { $ref: '#/components/responses/ValidationError' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: '409 INVALID_TRANSITION (an archived recurring) / GOAL_NOT_ACTIVE.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   /recurring/{id}:
     parameters:
       - { $ref: '#/components/parameters/IdPath' }
@@ -4211,14 +4176,13 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
       x-breaking: 'New (0.4.0).'
-  /recurring/{id}/rules/{rule_id}/extend:
+  /recurring/{id}/extend:
     parameters:
       - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
     post:
       tags: [Recurring]
       summary: Extend ("ต่ออีก")
-      operationId: extendRecurringRule
+      operationId: extendRecurring
       description: 'Pushes the END of a setting that has one ("ต่ออีก"): `end` = the new end (date / count, at most 2 years after the start). Nothing is generated (occurrences are computed). 409 for a setting with no end. The ending notice re-arms.'
       requestBody:
         required: true
@@ -4305,112 +4269,6 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
       x-breaking: 'New (0.4.0-2).'
-  /recurring/{id}/rules:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-    post:
-      tags: [Recurring]
-      summary: Add a line to an item
-      operationId: addRecurringRule
-      description: '0.4.3: a new line (its own source, amount, schedule); it takes the item''s name, type, category, counterparty. 409 INVALID_TRANSITION on an archived item; 400 RECURRING_SOURCE_INVALID.'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/RecurringRuleInput' }
-      responses:
-        '200':
-          description: 'The item page.'
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/RecurringItemPage' }
-        '400': { $ref: '#/components/responses/ValidationError' }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /recurring/{id}/rules/{rule_id}:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
-    put:
-      tags: [Recurring]
-      summary: Edit a line
-      operationId: updateRecurringRule
-      description: 'A full rule (type and target, amount, source, to_account_id, debt_kind, notify, auto_accept); `schedule` absent = kept. Its computed rounds follow; stored ones stay (as an edit of a setting).'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/RecurringRuleInput' }
-      responses:
-        '200':
-          description: 'The item page.'
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/RecurringItemPage' }
-        '400': { $ref: '#/components/responses/ValidationError' }
-        '404': { $ref: '#/components/responses/NotFound' }
-    delete:
-      tags: [Recurring]
-      summary: Delete a line
-      operationId: deleteRecurringRule
-      description: 'The line and its rounds; what they wrote stays (transactions, debt rows of the item). 409 RECURRING_LAST_REMINDER for the last line (delete the item), unless the item''s card plan needs none. 404 RECURRING_REMINDER_NOT_FOUND.'
-      responses:
-        '200':
-          description: 'The item page.'
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/RecurringItemPage' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: '409 RECURRING_LAST_REMINDER.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-  /recurring/{id}/rules/{rule_id}/pause:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
-    post:
-      tags: [Recurring]
-      summary: Pause one line
-      operationId: pauseRecurringRule
-      description: 'As pausing a whole item, for this line only. The item is active while one line is. 409 INVALID_TRANSITION.'
-      responses:
-        '200': { description: 'The item page.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringItemPage' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: '409 INVALID_TRANSITION.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-  /recurring/{id}/rules/{rule_id}/resume:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
-    post:
-      tags: [Recurring]
-      summary: Resume one line
-      operationId: resumeRecurringRule
-      responses:
-        '200': { description: 'The item page.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringItemPage' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: '409 INVALID_TRANSITION.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-  /recurring/{id}/rules/{rule_id}/archive:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
-    post:
-      tags: [Recurring]
-      summary: Archive one line
-      operationId: archiveRecurringRule
-      description: 'Every line archived = the item is archived.'
-      responses:
-        '200': { description: 'The item page.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringItemPage' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: '409 INVALID_TRANSITION.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-  /recurring/{id}/rules/{rule_id}/restore:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
-    post:
-      tags: [Recurring]
-      summary: Restore one archived line (→ paused)
-      operationId: restoreRecurringRule
-      responses:
-        '200': { description: 'The item page.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringItemPage' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: '409 INVALID_TRANSITION.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   /debt-plans:
     get:
       tags: [Debts]
@@ -4617,10 +4475,9 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
       x-breaking: 'New (0.4.1-0).'
-  /recurring/{id}/rules/{rule_id}/occurrences/{slot}:
+  /recurring/{id}/occurrences/{slot}:
     parameters:
       - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
       - { $ref: '#/components/parameters/SlotPath' }
     put:
       tags: [Recurring]
@@ -4643,10 +4500,9 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: '409 ALREADY_RECORDED (a filled occurrence, 0.4.1-1).', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
       x-breaking: 'New (0.4.0-2).'
-  /recurring/{id}/rules/{rule_id}/occurrences/{slot}/confirm:
+  /recurring/{id}/occurrences/{slot}/confirm:
     parameters:
       - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
       - { $ref: '#/components/parameters/SlotPath' }
     post:
       tags: [Recurring]
@@ -4669,10 +4525,9 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: '409 ALREADY_RECORDED. 409 NOTHING_OWED (0.4.1-2 K5): a จ่ายหนี้ occurrence (kind debt, debt_kind repayment) not edited by hand while the person owes nothing that way (send an amount to book one anyway).', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
       x-breaking: 'New (0.4.0-2).'
-  /recurring/{id}/rules/{rule_id}/occurrences/{slot}/skip:
+  /recurring/{id}/occurrences/{slot}/skip:
     parameters:
       - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
       - { $ref: '#/components/parameters/SlotPath' }
     post:
       tags: [Recurring]
@@ -4695,10 +4550,9 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: '409 ALREADY_RECORDED (a filled occurrence, 0.4.1-1).', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
       x-breaking: 'New (0.4.0-2).'
-  /recurring/{id}/rules/{rule_id}/occurrences/{slot}/restore:
+  /recurring/{id}/occurrences/{slot}/restore:
     parameters:
       - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
       - { $ref: '#/components/parameters/SlotPath' }
     post:
       tags: [Recurring]
@@ -4715,10 +4569,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
       x-breaking: 'New (0.4.0-2).'
-  /recurring/{id}/rules/{rule_id}/occurrences/{slot}/mark-paid:
+  /recurring/{id}/occurrences/{slot}/mark-paid:
     parameters:
       - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
       - { $ref: '#/components/parameters/SlotPath' }
     post:
       tags: [Recurring]
@@ -4742,10 +4595,9 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: '409 ALREADY_RECORDED (a filled occurrence, 0.4.1-1). 409 NOTHING_OWED (0.4.1-2 K5): a จ่ายหนี้ occurrence marked paid without `amount` while the person owes nothing that way.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
       x-breaking: 'New (0.4.0-2).'
-  /recurring/{id}/rules/{rule_id}/occurrences/{slot}/unmark-paid:
+  /recurring/{id}/occurrences/{slot}/unmark-paid:
     parameters:
       - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
       - { $ref: '#/components/parameters/SlotPath' }
     post:
       tags: [Recurring]
@@ -4762,16 +4614,15 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
       x-breaking: 'New (0.4.0-2).'
-  /recurring/{id}/rules/{rule_id}/occurrences/{slot}/link:
+  /recurring/{id}/occurrences/{slot}/link:
     parameters:
       - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
       - { $ref: '#/components/parameters/SlotPath' }
     post:
       tags: [Recurring]
       summary: Link an existing transaction to one occurrence
       operationId: linkRecurringOccurrence
-      description: 'One occurrence ↔ one transaction; the transaction keeps its own date and amount (the occurrence shows the transaction''s amount). The type must match the setting''s (400 VALIDATION_ERROR; a saving occurrence never takes a transaction: 400 VALIDATION_ERROR). A SKIPPED or PAID occurrence takes one straight away (0.4.1-1 R4): it becomes done, the skip / paid mark goes. 409 ITEM_ALREADY_LINKED when the occurrence holds another transaction (`details.transaction`) or this transaction is on another occurrence (`details.other {recurring_rule_id, slot}`), unless `replace: true` (one DB transaction: the other side lets go, its transaction stays). `amount_differs` → the app asks "อัปเดตยอดรายการประจำด้วยไหม".'
+      description: 'One occurrence ↔ one transaction; the transaction keeps its own date and amount (the occurrence shows the transaction''s amount). The type must match the setting''s (400 VALIDATION_ERROR; a saving occurrence never takes a transaction: 400 VALIDATION_ERROR). A SKIPPED or PAID occurrence takes one straight away (0.4.1-1 R4): it becomes done, the skip / paid mark goes. 409 ITEM_ALREADY_LINKED when the occurrence holds another transaction (`details.transaction`) or this transaction is on another occurrence (`details.other {recurring_id, slot}`), unless `replace: true` (one DB transaction: the other side lets go, its transaction stays). `amount_differs` → the app asks "อัปเดตยอดรายการประจำด้วยไหม".'
       requestBody:
         required: true
         content:
@@ -4788,10 +4639,9 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: '409 ITEM_ALREADY_LINKED (details say which side is taken).', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
       x-breaking: 'New (0.4.0-2).'
-  /recurring/{id}/rules/{rule_id}/occurrences/{slot}/unlink:
+  /recurring/{id}/occurrences/{slot}/unlink:
     parameters:
       - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/LinePath' }
       - { $ref: '#/components/parameters/SlotPath' }
     post:
       tags: [Recurring]
@@ -4819,7 +4669,7 @@ paths:
         - { $ref: '#/components/parameters/PerPage' }
         - { name: status, in: query, schema: { type: string, enum: [upcoming, due, done, paid, skipped, pending, all, not_created, archived] } }
         - { name: state, in: query, description: 'Alias of status (used when status is absent).', schema: { type: string, enum: [upcoming, due, done, paid, skipped, pending, all, not_created, archived] } }
-        - { name: recurring_rule_id, in: query, description: 'Only this line''s occurrences (0.4.3; was rule_id).', schema: { $ref: '#/components/schemas/Uuid' } }
+        - { name: recurring_id, in: query, description: 'Only this line''s occurrences (0.4.3; was rule_id).', schema: { $ref: '#/components/schemas/Uuid' } }
         - { name: recurring_id, in: query, description: 'Only this item''s occurrences (every line).', schema: { $ref: '#/components/schemas/Uuid' } }
         - { name: kind, in: query, schema: { type: string, enum: [all, recurring] } }
         - { name: month, in: query, description: 'MONTH LIST / CALENDAR: the occurrences dated in that month (YYYY-MM), every status unless status is given (default all), oldest first; per_page defaults to 100 for it. Group by date on the client.', schema: { type: string, example: '2026-10' } }
@@ -4863,7 +4713,7 @@ paths:
       tags: [Recurring]
       summary: One stored occurrence
       operationId: getRecurringItem
-      description: 'By the id of a STORED row (a computed occurrence has no id: read it from listRecurringItems by month + recurring_rule_id).'
+      description: 'By the id of a STORED row (a computed occurrence has no id: read it from listRecurringItems by month + recurring_id).'
       responses:
         '200':
           description: The item.
@@ -6418,12 +6268,6 @@ components:
       in: path
       required: true
       schema: { $ref: '#/components/schemas/Uuid' }
-    LinePath:
-      name: rule_id
-      in: path
-      required: true
-      description: 'A rule of the recurring (recurring_rules.id; the first rule of a recurring shares its id).'
-      schema: { $ref: '#/components/schemas/Uuid' }
     SeqPath:
       name: seq
       in: path
@@ -7821,7 +7665,7 @@ components:
               count: { type: integer }
         other_expense: { $ref: '#/components/schemas/Money' }
         trend: { type: array, items: { type: object }, description: 'Unchanged: [{month, income, expense}].' }
-        upcoming: { type: object, description: 'Unchanged shape {days, items, total_expense, total_income}; items are upcoming recurring occurrences dated within the next 14 days that are not due yet (kind recurring, id = the stored item else the setting, plus recurring_rule_id + slot naming the occurrence; both null on card_due) and card due dates (kind card_due).' }
+        upcoming: { type: object, description: 'Unchanged shape {days, items, total_expense, total_income}; items are upcoming recurring occurrences dated within the next 14 days that are not due yet (kind recurring, id = the stored item else the setting, plus recurring_id + slot naming the occurrence; both null on card_due) and card due dates (kind card_due).' }
         budgets: { type: object, description: 'Unchanged tile. '}
         debts: { $ref: '#/components/schemas/DebtTotals' }
         saving_goals: { $ref: '#/components/schemas/SavingTotals' }
@@ -11163,10 +11007,10 @@ components:
     BudgetItem:
       type: object
       description: 'One thing counted in a period.'
-      required: [kind, id, source, counts_as, date, amount, description, category, account, tags, tag_refs, event, recurring, recurring_rule_id, slot, reason]
+      required: [kind, id, source, counts_as, date, amount, description, category, account, tags, tag_refs, event, recurring, recurring_id, slot, reason]
       properties:
         kind: { type: string, enum: [transaction, event_bill, recurring_item, pending], description: 'What `id` points at.' }
-        id: { $ref: '#/components/schemas/Uuid', description: 'For a recurring_item read from a computed occurrence with no stored row: an id derived from `recurring_rule_id` + `slot` (stable for that occurrence).' }
+        id: { $ref: '#/components/schemas/Uuid', description: 'For a recurring_item read from a computed occurrence with no stored row: an id derived from `recurring_id` + `slot` (stable for that occurrence).' }
         source: { type: string, enum: [normal, recurring, event, upcoming, pending, future_tx] }
         counts_as: { type: string, enum: [used, expected] }
         date: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }] }
@@ -11187,7 +11031,7 @@ components:
         event: { oneOf: [{ $ref: '#/components/schemas/EventRef' }, { type: 'null' }] }
         reason: { type: string, enum: [all, category, sub_category, tag, wallet, ''], description: 'Why the row counts in this budget (first match): all = the budget counts all expenses; category = its category is a scope category; sub_category = a sub-category of one; tag = it carries a scope tag; wallet = it is on a scope wallet. Empty only if nothing matches (never for a counted row).' }
         recurring: { oneOf: [{ $ref: '#/components/schemas/BudgetItemRecurring' }, { type: 'null' }] }
-        recurring_rule_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'The recurring setting an expected recurring_item row belongs to; null on every other row.' }
+        recurring_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'The recurring setting an expected recurring_item row belongs to; null on every other row.' }
         slot: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }], description: 'That occurrence''s original date (its `date` is where it sits now, an edit may have moved it); null on every other row.' }
     BudgetItemRecurring:
       type: object
@@ -12156,7 +12000,7 @@ components:
         debt_direction: { type: [string, 'null'], enum: [paid, received, null], description: 'The debt''s side: paid = they owe me, received = I owe them.' }
         debt_plan_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'Type debt: the plan it pays (not a card plan, not a closed one).' }
         amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
-        repays_rule_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'Type expense: pay back the person of that person-paid rule of the same recurring (repay_paid_by); each round = its latest recorded round, capped at what is owed.' }
+        repays_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'Type expense: pay back the person of that person-paid rule of the same recurring (repay_paid_by); each round = its latest recorded round, capped at what is owed.' }
         amount_mode: { type: [string, 'null'], enum: [fixed, ask, null] }
         source:
           type: object
@@ -12260,7 +12104,7 @@ components:
         opening_date: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }], description: 'The opening row''s date (default today).' }
     RecurringInput:
       type: object
-      description: 'POST / PUT /recurring. PUT replaces the recurring''s own fields; `rules` when sent: with id = update, without = new, missing = deleted (≥ 1); absent = the rules stay. POST: the recurring with its rules in one call (1–20).'
+      description: 'Rules dropped 2026-12-01: the template fields (RecurringRuleInput) sit at the top next to name / description / note / icon_code / tracking_type; the old `rules: [one]` shape still reads. POST / PUT /recurring. PUT replaces the recurring''s own fields; `rules` when sent: with id = update, without = new, missing = deleted (≥ 1); absent = the rules stay. POST: the recurring with its rules in one call (1–20).'
       required: [name]
       properties:
         name: { type: string, minLength: 1, maxLength: 100 }
@@ -12323,9 +12167,9 @@ components:
         net: { $ref: '#/components/schemas/Money', description: 'Its balance now (> 0 = it owes me): every debt row so far.' }
     RecurringNextRound:
       type: object
-      required: [recurring_rule_id, date, amount, days_until]
+      required: [recurring_id, date, amount, days_until]
       properties:
-        recurring_rule_id: { $ref: '#/components/schemas/Uuid' }
+        recurring_id: { $ref: '#/components/schemas/Uuid' }
         date: { $ref: '#/components/schemas/Date' }
         amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
         days_until: { type: integer }
@@ -12338,7 +12182,7 @@ components:
     RecurringRule:
       type: object
       description: 'One rule, page-ready. status done = ครบแล้ว (a rule with an end whose every round is recorded / skipped).'
-      required: [id, recurring_id, seq, type, category_id, category, tag_ids, tags, goal_id, goal, counterparty, debt_direction, debt_plan_id, amount, amount_mode, prefill_hint, action, repays_rule_id, source, account, paid_by, to_account_id, to_account, debt_kind, schedule, end_text, notify, auto_accept, notify_on, auto_accept_on, status, pause_reason, next_date, next_amount, days_until, due_count, monthly_amount, yearly_cost, progress, chain, ending_soon, counts, current_occurrence, actions, created_at, updated_at]
+      required: [id, recurring_id, seq, type, category_id, category, tag_ids, tags, goal_id, goal, counterparty, debt_direction, debt_plan_id, amount, amount_mode, prefill_hint, action, repays_id, source, account, paid_by, to_account_id, to_account, debt_kind, schedule, end_text, notify, auto_accept, notify_on, auto_accept_on, status, pause_reason, next_date, next_amount, days_until, due_count, monthly_amount, yearly_cost, progress, chain, ending_soon, counts, current_occurrence, actions, created_at, updated_at]
       properties:
         id: { $ref: '#/components/schemas/Uuid' }
         recurring_id: { $ref: '#/components/schemas/Uuid' }
@@ -12357,7 +12201,7 @@ components:
         amount_mode: { type: string, enum: [fixed, ask, schedule, follow], description: 'schedule = a plan''s installments; follow = the latest round of the rule it repays.' }
         prefill_hint: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }], description: 'An asked person repayment next to another rule of that person: the net balance, shown, not filled (spec §2.1). The only rule of the person: its rounds start with the net.' }
         action: { type: string, enum: [expense, income, transfer, saving, paid_by, repay_paid_by, repay, collect, borrow, lend], description: 'What a round does.' }
-        repays_rule_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
+        repays_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
         source:
           type: object
           required: [account_id, paid_by]
@@ -12488,58 +12332,59 @@ components:
               seq: { type: integer }
               status: { type: string, enum: [upcoming, due, paid, skipped] }
     RecurringItemPage:
-      type: object
-      description: 'A recurring (GET /recurring/{id}, and every recurring / rule write): its own fields, rules, the plan of its first plan rule and numbers over every rule. status done = every rule ครบแล้ว.'
-      required: [id, name, description, note, icon_code, tracking_type, status, touches, plan, rules, stats, due_count, next, month_total, actions, created_at, updated_at, account_balances, effects]
-      properties:
-        id: { $ref: '#/components/schemas/Uuid' }
-        name: { type: string }
-        description: { type: [string, 'null'] }
-        note: { type: [string, 'null'] }
-        icon_code: { oneOf: [{ $ref: '#/components/schemas/IconCode' }, { type: 'null' }] }
-        tracking_type: { $ref: '#/components/schemas/RecurringTrackingType' }
-        status: { type: string, enum: [active, paused, archived, done] }
-        touches: { type: array, items: { $ref: '#/components/schemas/RecurringTouch' }, description: 'Empty = self-made (ตั้งเอง).' }
-        plan: { oneOf: [{ $ref: '#/components/schemas/RecurringPlan' }, { type: 'null' }] }
-        rules: { type: array, items: { $ref: '#/components/schemas/RecurringRule' } }
-        stats:
-          type: object
-          description: 'Over every rule''s recorded rounds.'
-          required: [paid_count, paid_total, left_total, last_date, avg_amount, last_amount, max_amount, series]
+      description: 'A recurring = its one template (rules dropped 2026-12-01): the template fields (RecurringRule) at the top, next to the recurring''s own; where both have a key the recurring''s wins.'
+      allOf:
+        - $ref: '#/components/schemas/RecurringRule'
+        - type: object
+          required: [id, name, description, note, icon_code, tracking_type, status, touches, plan, stats, due_count, next, month_total, actions, created_at, updated_at, account_balances, effects]
           properties:
-            paid_count: { type: integer }
-            paid_total: { $ref: '#/components/schemas/Money' }
-            left_total: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }], description: 'Only when every rule has an end.' }
-            last_date: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }] }
-            avg_amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
-            last_amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
-            max_amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
-            series:
-              type: array
-              items:
-                type: object
-                required: [slot, date, amount]
-                properties:
-                  slot: { $ref: '#/components/schemas/Date' }
-                  date: { $ref: '#/components/schemas/Date' }
-                  amount: { $ref: '#/components/schemas/Money' }
-        due_count: { type: integer, description: 'Rounds due and not recorded, every rule.' }
-        next: { oneOf: [{ $ref: '#/components/schemas/RecurringNextRound' }, { type: 'null' }], description: 'The next round of any active rule.' }
-        month_total: { $ref: '#/components/schemas/Money', description: 'Per-month equivalent of the active rules.' }
-        actions:
-          type: object
-          required: [pause, resume, archive, restore, delete, add_rule]
-          properties:
-            pause: { type: boolean }
-            resume: { type: boolean }
-            archive: { type: boolean }
-            restore: { type: boolean }
-            delete: { type: boolean }
-            add_rule: { type: boolean }
-        created_at: { $ref: '#/components/schemas/DateTime' }
-        updated_at: { $ref: '#/components/schemas/DateTime' }
-        account_balances: { type: array, items: { $ref: '#/components/schemas/WalletBalance' } }
-        effects: { $ref: '#/components/schemas/Effects' }
+            id: { $ref: '#/components/schemas/Uuid' }
+            name: { type: string }
+            description: { type: [string, 'null'] }
+            note: { type: [string, 'null'] }
+            icon_code: { oneOf: [{ $ref: '#/components/schemas/IconCode' }, { type: 'null' }] }
+            tracking_type: { $ref: '#/components/schemas/RecurringTrackingType' }
+            status: { type: string, enum: [active, paused, archived, done] }
+            touches: { type: array, items: { $ref: '#/components/schemas/RecurringTouch' }, description: 'Empty = self-made (ตั้งเอง).' }
+            plan: { oneOf: [{ $ref: '#/components/schemas/RecurringPlan' }, { type: 'null' }] }
+            stats:
+              type: object
+              description: 'Over every rule''s recorded rounds.'
+              required: [paid_count, paid_total, left_total, last_date, avg_amount, last_amount, max_amount, series]
+              properties:
+                paid_count: { type: integer }
+                paid_total: { $ref: '#/components/schemas/Money' }
+                left_total: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }], description: 'Only when every rule has an end.' }
+                last_date: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }] }
+                avg_amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
+                last_amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
+                max_amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
+                series:
+                  type: array
+                  items:
+                    type: object
+                    required: [slot, date, amount]
+                    properties:
+                      slot: { $ref: '#/components/schemas/Date' }
+                      date: { $ref: '#/components/schemas/Date' }
+                      amount: { $ref: '#/components/schemas/Money' }
+            due_count: { type: integer, description: 'Rounds due and not recorded, every rule.' }
+            next: { oneOf: [{ $ref: '#/components/schemas/RecurringNextRound' }, { type: 'null' }], description: 'The next round of any active rule.' }
+            month_total: { $ref: '#/components/schemas/Money', description: 'Per-month equivalent of the active rules.' }
+            actions:
+              type: object
+              required: [pause, resume, archive, restore, delete, add_rule]
+              properties:
+                pause: { type: boolean }
+                resume: { type: boolean }
+                archive: { type: boolean }
+                restore: { type: boolean }
+                delete: { type: boolean }
+                add_rule: { type: boolean }
+            created_at: { $ref: '#/components/schemas/DateTime' }
+            updated_at: { $ref: '#/components/schemas/DateTime' }
+            account_balances: { type: array, items: { $ref: '#/components/schemas/WalletBalance' } }
+            effects: { $ref: '#/components/schemas/Effects' }
     RecurringSummary:
       type: object
       description: 'One row of the recurring list (a recurring). amount / account / paid_by / chain / progress / category = its single rule''s (null / [] with 2+ rules: show rules_count + month_total). related + touches: the two sections (เกี่ยวกับหน้าอื่น / ตั้งเอง).'
@@ -12562,7 +12407,7 @@ components:
         progress: { oneOf: [{ $ref: '#/components/schemas/Recurring/properties/progress' }, { type: 'null' }] }
         month_total: { $ref: '#/components/schemas/Money' }
         next: { oneOf: [{ $ref: '#/components/schemas/RecurringNextRound' }, { type: 'null' }] }
-        current_occurrence: { oneOf: [{ $ref: '#/components/schemas/RecurringOccurrence' }, { type: 'null' }], description: 'The round a transaction links to now (the picker): the oldest due one over the rules, else the nearest upcoming one; its rule in recurring_rule_id.' }
+        current_occurrence: { oneOf: [{ $ref: '#/components/schemas/RecurringOccurrence' }, { type: 'null' }], description: 'The round a transaction links to now (the picker): the oldest due one over the rules, else the nearest upcoming one; its rule in recurring_id.' }
         due_count: { type: integer }
         ending_soon: { type: boolean }
         plan:
@@ -12586,10 +12431,10 @@ components:
         pagination: { $ref: '#/components/schemas/Page' }
     RecurringRef:
       type: object
-      required: [id, recurring_rule_id, name, icon_code]
+      required: [id, recurring_id, name, icon_code]
       properties:
         id: { $ref: '#/components/schemas/Uuid', description: '0.4.3: the recurring ITEM (/recurring/{id}).' }
-        recurring_rule_id: { $ref: '#/components/schemas/Uuid', description: '0.4.3: the line of the item.' }
+        recurring_id: { $ref: '#/components/schemas/Uuid', description: '0.4.3: the line of the item.' }
         name: { type: string }
         icon_code: { oneOf: [{ $ref: '#/components/schemas/IconCode' }, { type: 'null' }] }
         kind: { type: string, enum: [subscription, installment, income, reminder, saving, debt], description: 'Sent by the recurring module (its items); absent on refs other modules embed.' }
@@ -12690,10 +12535,10 @@ components:
     RecurringOccurrence:
       type: object
       description: 'A setting''s current occurrence (the oldest due one, else the next one within one cycle of today): what a transaction links to.'
-      required: [item_id, recurring_rule_id, slot, date, days_until, amount, status]
+      required: [item_id, recurring_id, slot, date, days_until, amount, status]
       properties:
-        item_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'null while it is only computed (address it by recurring_rule_id + slot).' }
-        recurring_rule_id: { $ref: '#/components/schemas/Uuid' }
+        item_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'null while it is only computed (address it by recurring_id + slot).' }
+        recurring_id: { $ref: '#/components/schemas/Uuid' }
         slot: { $ref: '#/components/schemas/Date', description: 'Its original date.' }
         date: { $ref: '#/components/schemas/Date' }
         days_until: { type: integer, description: 'Negative = overdue.' }
@@ -12793,11 +12638,11 @@ components:
         total: { type: [integer, 'null'] }
     RecurringItem:
       type: object
-      description: 'One occurrence of a setting, COMPUTED from its rule or STORED (a row exists only when it was edited, recorded, paid or skipped; id null = computed). Its address is recurring_rule_id + slot either way. status: upcoming (dated after today) | due (today or before, not recorded) | done (a transaction) | paid (settled without one) | skipped | pending (a legacy draft still waiting). A slot before the setting''s tracked_from (its creation day) is paid implicitly.'
-      required: [id, recurring_rule_id, slot, stored, auto_created, needs_amount, recurring, seq, total, date, days_until, status, edited, manual, type, amount, account, to_account, category, goal_id, goal, tags, description, note, pending_id, transaction, saving_entry_id, person, debt_entry, debt_kind, direction, created_at, updated_at]
+      description: 'One occurrence of a setting, COMPUTED from its rule or STORED (a row exists only when it was edited, recorded, paid or skipped; id null = computed). Its address is recurring_id + slot either way. status: upcoming (dated after today) | due (today or before, not recorded) | done (a transaction) | paid (settled without one) | skipped | pending (a legacy draft still waiting). A slot before the setting''s tracked_from (its creation day) is paid implicitly.'
+      required: [id, recurring_id, slot, stored, auto_created, needs_amount, recurring, seq, total, date, days_until, status, edited, manual, type, amount, account, to_account, category, goal_id, goal, tags, description, note, pending_id, transaction, saving_entry_id, person, debt_entry, debt_kind, direction, created_at, updated_at]
       properties:
         id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'The stored row; null while only computed.' }
-        recurring_rule_id: { $ref: '#/components/schemas/Uuid' }
+        recurring_id: { $ref: '#/components/schemas/Uuid' }
         slot: { $ref: '#/components/schemas/Date', description: 'The ORIGINAL date (moving the date never changes it).' }
         stored: { type: boolean }
         auto_created: { type: boolean, description: 'Recorded by auto-create (the "อัตโนมัติ" tag).' }
@@ -13009,10 +12854,10 @@ components:
         amount: { type: number, exclusiveMinimum: 0, description: 'What was paid; absent = the occurrence''s planned amount (400 AMOUNT_REQUIRED when it has none).' }
     RecurringOccurrencesResult:
       type: object
-      required: [data, suggested_slot, suggested_recurring_rule_id]
+      required: [data, suggested_slot, suggested_recurring_id]
       properties:
         data: { type: array, items: { $ref: '#/components/schemas/RecurringItem' } }
-        suggested_recurring_rule_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: '0.4.3: the line of the suggested round.' }
+        suggested_recurring_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: '0.4.3: the line of the suggested round.' }
         suggested_slot: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }], description: '"งวดใกล้เคียง": the oldest overdue occurrence, else the open one nearest tx_date; null when none is open.' }
     RecurringBulkResult:
       type: object
@@ -13026,9 +12871,9 @@ components:
           description: 'Due occurrences the action could not take, and why: needs_amount (no amount yet) | refused (the record was refused, e.g. an archived wallet or a deleted category; each occurrence runs on its own, the others are recorded).'
           items:
             type: object
-            required: [recurring_rule_id, slot, reason]
+            required: [recurring_id, slot, reason]
             properties:
-              recurring_rule_id: { $ref: '#/components/schemas/Uuid' }
+              recurring_id: { $ref: '#/components/schemas/Uuid' }
               slot: { $ref: '#/components/schemas/Date' }
               reason: { type: string, enum: [needs_amount, refused] }
         account_balances: { type: array, items: { $ref: '#/components/schemas/WalletBalance' } }
@@ -13043,9 +12888,9 @@ components:
           maxItems: 100
           items:
             type: object
-            required: [recurring_rule_id, slot]
+            required: [recurring_id, slot]
             properties:
-              recurring_rule_id: { $ref: '#/components/schemas/Uuid' }
+              recurring_id: { $ref: '#/components/schemas/Uuid' }
               slot: { $ref: '#/components/schemas/Date' }
               amount: { type: number, exclusiveMinimum: 0, description: 'confirm and mark_paid (0.4.1-1 R5): the amount typed for an occurrence that has none (or overrides its amount). 400 with skip.' }
     RecurringOccurrenceBulkResult:
@@ -13059,9 +12904,9 @@ components:
           description: 'Picked occurrences the action could not take, and why: needs_amount (confirm, no amount) | refused (the record was refused, e.g. an archived wallet, a deleted category, a skipped occurrence to confirm) | not_found (no such setting or occurrence) | already_recorded.'
           items:
             type: object
-            required: [recurring_rule_id, slot, reason]
+            required: [recurring_id, slot, reason]
             properties:
-              recurring_rule_id: { $ref: '#/components/schemas/Uuid' }
+              recurring_id: { $ref: '#/components/schemas/Uuid' }
               slot: { $ref: '#/components/schemas/Date' }
               reason: { type: string, enum: [needs_amount, refused, not_found, already_recorded] }
         account_balances: { type: array, items: { $ref: '#/components/schemas/WalletBalance' } }

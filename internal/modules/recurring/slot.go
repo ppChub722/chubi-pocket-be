@@ -54,7 +54,7 @@ type LinkSlotRequest struct {
 }
 
 type LeftOut struct {
-	RuleID uuid.UUID `json:"recurring_rule_id"`
+	RuleID uuid.UUID `json:"recurring_id"`
 	Slot   string    `json:"slot"`
 	Reason string    `json:"reason"` // needs_amount
 }
@@ -240,7 +240,7 @@ func (s *Service) autoCreate(ctx context.Context, tx pgx.Tx, r *Rule, today time
 		return 0, nil // already handled today
 	}
 	if !r.autoEff { // off: the marker still moves, so switching on later never back-books
-		_, err := tx.Exec(ctx, `UPDATE recurring_rules SET auto_accepted_until = $2 WHERE id = $1
+		_, err := tx.Exec(ctx, `UPDATE recurrings SET auto_accepted_until = $2 WHERE id = $1
 			AND auto_accepted_until IS DISTINCT FROM $2`, r.ID, today)
 		r.AutoAcceptedUntil = &today
 		return 0, err
@@ -280,7 +280,7 @@ func (s *Service) autoCreate(ctx context.Context, tx pgx.Tx, r *Rule, today time
 			made++
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE recurring_rules SET auto_accepted_until = $2 WHERE id = $1
+	if _, err := tx.Exec(ctx, `UPDATE recurrings SET auto_accepted_until = $2 WHERE id = $1
 		AND auto_accepted_until IS DISTINCT FROM $2`, r.ID, today); err != nil {
 		return 0, err
 	}

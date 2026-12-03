@@ -90,16 +90,17 @@ func (s *Service) applyLineInputTx(ctx context.Context, tx pgx.Tx, it *itemRecor
 	if err := resolveTargetTx(ctx, tx, it.UserID, &t); err != nil {
 		return err
 	}
-	// repay_paid_by: pays back the person of a person-paid rule of the same recurring
+	// repay_paid_by: pays back the person of another, person-paid recurring (one recurring = one
+	// template since 2026-12-01, so the ค่าไฟ split is two recurrings linked here)
 	r.RepaysRuleID = nil
 	if in.RepaysRuleID != nil {
 		if t.Type != TypeExpense || in.Source.PaidBy != nil || (r.ID != uuid.Nil && *in.RepaysRuleID == r.ID) {
 			return ErrSourceInvalid
 		}
 		o, err := getRule(ctx, tx, it.UserID, *in.RepaysRuleID, false)
-		if errors.Is(err, ErrNotFound) || (err == nil && (o.RecurringID != it.ID || o.PaidByPersonName == nil)) {
-			return apierr.Wrap(ErrValidation, "repays_rule_id is not a person-paid rule of this recurring",
-				apierr.Field("repays_rule_id", apierr.FieldInvalid))
+		if errors.Is(err, ErrNotFound) || (err == nil && o.PaidByPersonName == nil) {
+			return apierr.Wrap(ErrValidation, "repays_id is not a person-paid recurring",
+				apierr.Field("repays_id", apierr.FieldInvalid))
 		}
 		if err != nil {
 			return err
@@ -258,7 +259,7 @@ func (s *Service) CreateRecurring(ctx context.Context, userID uuid.UUID, in Recu
 	if err := applyItemInput(it, &in); err != nil {
 		return nil, err
 	}
-	if len(in.Lines) == 0 || len(in.Lines) > 20 {
+	if len(in.Lines) != 1 { // one recurring = one template (rules dropped 2026-12-01)
 		return nil, ErrValidation
 	}
 	tx, err := s.begin(ctx)
@@ -283,7 +284,7 @@ func (s *Service) CreateRecurring(ctx context.Context, userID uuid.UUID, in Recu
 			return nil, err
 		}
 	}
-	if err := refreshItemStatusTx(ctx, tx, userID, it.ID); err != nil {
+	if err := saveItemRecordTx(ctx, tx, it); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -308,52 +309,30 @@ func (s *Service) UpdateRecurring(ctx context.Context, userID, id uuid.UUID, in 
 	if err != nil {
 		return nil, err
 	}
-	if err := applyItemInput(it, &in); err != nil {
-		return nil, err
-	}
-	if err := saveItemRecordTx(ctx, tx, it); err != nil {
-		return nil, err
+	// the recurring's own fields only when sent (editing just the template keeps the name)
+	if in.has("name") {
+		if err := applyItemInput(it, &in); err != nil {
+			return nil, err
+		}
+		if err := saveItemRecordTx(ctx, tx, it); err != nil {
+			return nil, err
+		}
 	}
 	if in.has("rules") {
-		if len(in.Lines) == 0 || len(in.Lines) > 20 {
+		// one recurring = one template (2026-12-01): the one rule sent is the recurring's own row
+		if len(in.Lines) != 1 || (in.Lines[0].ID != nil && *in.Lines[0].ID != id) {
 			return nil, ErrValidation
 		}
-		lines, err := linesOf(ctx, tx, userID, []uuid.UUID{id}, true)
+		r, err := getRule(ctx, tx, userID, id, true)
 		if err != nil {
 			return nil, err
 		}
-		byID := map[uuid.UUID]*Rule{}
-		for _, r := range lines {
-			byID[r.ID] = r
+		if err := s.applyLineInputTx(ctx, tx, it, r, in.Lines[0], today); err != nil {
+			return nil, err
 		}
-		keep := map[uuid.UUID]bool{}
-		for _, li := range in.Lines {
-			r := &Rule{}
-			if li.ID != nil {
-				old, ok := byID[*li.ID]
-				if !ok {
-					return nil, ErrLineNotFound
-				}
-				r = old
-				keep[r.ID] = true
-			}
-			if err := s.applyLineInputTx(ctx, tx, it, r, li, today); err != nil {
-				return nil, err
-			}
-			if err := saveRuleTx(ctx, tx, r); err != nil {
-				return nil, err
-			}
+		if err := saveRuleTx(ctx, tx, r); err != nil {
+			return nil, err
 		}
-		for _, r := range lines {
-			if !keep[r.ID] {
-				if _, err := tx.Exec(ctx, `DELETE FROM recurring_rules WHERE id = $1 AND user_id = $2`, r.ID, userID); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-	if err := refreshItemStatusTx(ctx, tx, userID, id); err != nil {
-		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
@@ -539,8 +518,8 @@ func ruleSeqs(ctx context.Context, q shared.Querier, userID uuid.UUID, rules []*
 		items = append(items, r.RecurringID)
 	}
 	out := map[uuid.UUID]int{}
-	rows, err := q.Query(ctx, `SELECT id, ROW_NUMBER() OVER (PARTITION BY recurring_id ORDER BY created_at, id)
-		FROM recurring_rules WHERE user_id = $1 AND recurring_id = ANY($2)`, userID, uniqueIDs(items))
+	rows, err := q.Query(ctx, `SELECT id, ROW_NUMBER() OVER (PARTITION BY id ORDER BY created_at, id)
+		FROM recurrings WHERE user_id = $1 AND id = ANY($2)`, userID, uniqueIDs(items))
 	if err != nil {
 		return nil, fmt.Errorf("rule seqs: %w", err)
 	}
@@ -571,7 +550,7 @@ func (s *Service) personRuleCounts(ctx context.Context, userID uuid.UUID, rules 
 	}
 	rows, err := s.db.Query(ctx, `SELECT k, COUNT(*) FROM (SELECT CASE WHEN contact_id IS NOT NULL THEN 'c:' || contact_id::text
 			ELSE 'n:' || LOWER(TRIM(person_name)) END AS k
-		FROM recurring_rules WHERE user_id = $1 AND type = 'debt' AND institution_id IS NULL AND debt_plan_id IS NULL
+		FROM recurrings WHERE user_id = $1 AND type = 'debt' AND institution_id IS NULL AND debt_plan_id IS NULL
 			AND status <> 'archived') x WHERE k = ANY($2) GROUP BY k`, userID, keys)
 	if err != nil {
 		return fmt.Errorf("person rules: %w", err)
@@ -913,12 +892,17 @@ func (s *Service) listRecurring(ctx context.Context, userID uuid.UUID, status, t
 	}
 	if forType != "" {
 		args = append(args, forType)
-		cond = fmt.Sprintf(`status = 'active' AND EXISTS (SELECT 1 FROM recurring_rules l WHERE l.recurring_id = recurrings.id
+		cond = fmt.Sprintf(`status = 'active' AND EXISTS (SELECT 1 FROM recurrings l WHERE l.id = recurrings.id
 			AND l.status = 'active' AND l.type = $%d)`, len(args))
 	}
 	if q = strings.TrimSpace(q); q != "" {
 		args = append(args, "%"+shared.EscapeLike(q)+"%")
 		cond += fmt.Sprintf(` AND name ILIKE $%d`, len(args))
+	}
+	if hint.Page != nil && !hint.Page.empty() {
+		var where string
+		where, args = hint.Page.where(args)
+		cond += ` AND EXISTS (SELECT 1 FROM recurrings r WHERE r.id = recurrings.id AND ` + where + `)`
 	}
 	out := &SummaryList{Data: []RecurringSummary{}}
 	if out.Summary, err = s.summary(ctx, userID, today); err != nil {
@@ -1229,11 +1213,12 @@ func (s *Service) DuplicateRecurring(ctx context.Context, userID, id uuid.UUID, 
 		if err := l.limits(today); err != nil {
 			return nil, err
 		}
-		if err := saveRuleTx(ctx, tx, &l); err != nil {
+		l.ID = cp.ID // one row is the recurring (2026-12-01)
+		if err := insertRuleTx(ctx, tx, &l); err != nil {
 			return nil, err
 		}
 	}
-	if err := refreshItemStatusTx(ctx, tx, userID, cp.ID); err != nil {
+	if err := saveItemRecordTx(ctx, tx, &cp); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1244,9 +1229,10 @@ func (s *Service) DuplicateRecurring(ctx context.Context, userID, id uuid.UUID, 
 
 // ---- lines ----
 
-func (s *Service) AddLine(ctx context.Context, userID, id uuid.UUID, in LineInput, tz string) (*ItemPage, error) {
-	in.ID = nil
-	return s.lineWrite(ctx, userID, id, nil, in, tz)
+// AddLine — refused: one recurring = one template (rules dropped 2026-12-01).
+func (s *Service) AddLine(context.Context, uuid.UUID, uuid.UUID, LineInput, string) (*ItemPage, error) {
+	return nil, apierr.Wrap(ErrValidation, "a recurring has one rule; make another recurring",
+		apierr.Field("rules", apierr.FieldInvalid))
 }
 
 func (s *Service) UpdateLine(ctx context.Context, userID, id, lineID uuid.UUID, in LineInput, tz string) (*ItemPage, error) {
@@ -1308,13 +1294,13 @@ func (s *Service) DeleteLine(ctx context.Context, userID, id, lineID uuid.UUID, 
 		return nil, err
 	}
 	var n int
-	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM recurring_rules WHERE recurring_id = $1`, id).Scan(&n); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM recurrings WHERE id = $1`, id).Scan(&n); err != nil {
 		return nil, err
 	}
 	if n <= 1 {
 		return nil, ErrLastLine
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM recurring_rules WHERE id = $1 AND user_id = $2`, lineID, userID); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM recurrings WHERE id = $1 AND user_id = $2`, lineID, userID); err != nil {
 		return nil, err
 	}
 	if err := refreshItemStatusTx(ctx, tx, userID, id); err != nil {
