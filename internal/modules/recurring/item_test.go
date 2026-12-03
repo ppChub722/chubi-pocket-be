@@ -329,6 +329,15 @@ func TestCardSummaryAndPrefill(t *testing.T) {
 	if sm.Bill.Spending != 2095 || sm.Bill.Installments != 3500 || sm.Bill.Left != 5595 || len(sm.Plans) != 1 || sm.Unbilled != 38500 {
 		t.Fatalf("summary = %+v bill %+v", sm, sm.Bill)
 	}
+	// the open cycle (today .. the next statement date): today's spending + the plan's 2nd installment
+	now := map[string]any{"type": "expense", "account_id": card, "amount": 300, "category_id": f.food, "date": f.day(0)}
+	f.do("POST", "/transactions", "createTransaction", now, http.StatusCreated, nil)
+	f.do("GET", "/card-summaries/"+card.String(), "getCardSummary", nil, 200, &sm)
+	if sm.Current.CycleStart != f.day(0) || sm.Current.Spending != 300 || sm.Current.Installments != 3500 || sm.Current.Total != 3800 ||
+		len(sm.CurrentSpend) != 1 || sm.CurrentSpend[0].Amount != 300 || sm.CurrentSpend[0].Category == nil ||
+		sm.CurrentSpend[0].Category.ID != f.food || sm.Upcoming != 0 {
+		t.Fatalf("current = %+v spend %+v upcoming %v", sm.Current, sm.CurrentSpend, sm.Upcoming)
+	}
 	var list CardSummaryList
 	f.do("GET", "/card-summaries", "listCardSummaries", nil, 200, &list)
 	if len(list.Data) != 1 {
@@ -353,6 +362,22 @@ func TestCardSummaryAndPrefill(t *testing.T) {
 	f.do("GET", "/card-summaries/"+card.String(), "getCardSummary", nil, 200, &sm)
 	if sm.Bill.Paid != 5795 || sm.Bill.Left != 0 || sm.RecurringID == nil || *sm.RecurringID != p.ID {
 		t.Errorf("after paying the bill: %+v", sm.Bill)
+	}
+}
+
+// A card plan shows while it has an installment not billed yet, or one in the last bill while that
+// bill is not paid in full.
+func TestPlanLeft(t *testing.T) {
+	bill := CardBill{CycleEnd: "2026-11-25", Left: 26161.31}
+	last := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "due"}}}
+	more := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "due"}, {Seq: 2, DueDate: "2026-12-25", Status: "upcoming"}}}
+	ticked := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "paid"}}}
+	if !planLeft(last, bill) || !planLeft(more, bill) || planLeft(ticked, bill) {
+		t.Errorf("bill unpaid: last %v more %v ticked %v", planLeft(last, bill), planLeft(more, bill), planLeft(ticked, bill))
+	}
+	bill.Left = 0
+	if planLeft(last, bill) || !planLeft(more, bill) {
+		t.Errorf("bill paid: last %v more %v", planLeft(last, bill), planLeft(more, bill))
 	}
 }
 

@@ -36,10 +36,23 @@ type CardSummary struct {
 	CreditLimit  *float64          `json:"credit_limit"`
 	StatementDay *int              `json:"statement_day"`
 	DueDay       *int              `json:"due_day"`
-	Bill         CardBill          `json:"bill"`         // the last closed cycle
-	Unbilled     float64           `json:"unbilled"`     // plan principal not billed yet (inside owed)
-	Plans        []PlanView        `json:"plans"`        // its open plans
-	RecurringID  *uuid.UUID        `json:"recurring_id"` // the item that pays its bill
+	Bill         CardBill          `json:"bill"` // the last closed cycle
+	// Current — the open cycle (owner 2026-12-03: the card page shows now, not the last bill):
+	// spent so far + the installments due in it; its due date is the next bill's.
+	Current      CardBill    `json:"current"`
+	CurrentSpend []CardSpend `json:"current_spend"` // the open cycle's spending by category, largest first
+	Upcoming     float64     `json:"upcoming"`      // recurring rounds still to come from the card in the open cycle
+	Unbilled     float64     `json:"unbilled"`      // plan principal not billed yet (inside owed)
+	// Plans — its plans with something left: an installment not billed yet, or one in the last
+	// bill while that bill is not paid in full (a paid bill closes its installments, owner 2026-12-03).
+	Plans       []PlanView `json:"plans"`
+	RecurringID *uuid.UUID `json:"recurring_id"` // the item that pays its bill
+}
+
+// CardSpend — one category of a cycle's spending (category nil = none).
+type CardSpend struct {
+	Category *shared.CategoryRef `json:"category"`
+	Amount   float64             `json:"amount"`
 }
 
 type CardSummaryList struct {
@@ -89,9 +102,26 @@ func cardCycle(statement *int16, ref time.Time) (time.Time, time.Time) {
 	return prev.AddDate(0, 0, 1), end
 }
 
+// cardOpenCycle — the cycle running on today: the day after the last closed one to the next
+// statement date (no statement day: today's calendar month).
+func cardOpenCycle(statement *int16, today time.Time) (time.Time, time.Time) {
+	if statement == nil {
+		first := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, time.UTC)
+		return first, first.AddDate(0, 1, -1)
+	}
+	_, closed := cardCycle(statement, today.AddDate(0, 0, 1))
+	return closed.AddDate(0, 0, 1), nextDay(closed, int(*statement))
+}
+
 // cardBill — the bill of card c for the cycle that closed before ref.
 func cardBill(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, ref time.Time) (CardBill, error) {
 	start, end := cardCycle(c.statement, ref)
+	return cardBillOf(ctx, q, userID, c, start, end)
+}
+
+// cardBillOf — card c's bill for the cycle start..end: its spending, the installments due in it,
+// and what went into the card after it closed.
+func cardBillOf(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, start, end time.Time) (CardBill, error) {
 	b := CardBill{CycleStart: start.Format(dateLayout), CycleEnd: end.Format(dateLayout)}
 	if c.dueDay != nil {
 		d := nextDay(end, int(*c.dueDay))
@@ -116,6 +146,101 @@ func cardBill(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, re
 		b.Left = 0
 	}
 	return b, nil
+}
+
+// cardSpendOf — card c's spending in start..end by category (the bill's spending rows), largest first.
+func cardSpendOf(ctx context.Context, q shared.Querier, c cardRow, start, end time.Time) ([]CardSpend, error) {
+	rows, err := q.Query(ctx, `SELECT t.category_id, SUM(t.amount)::float8 FROM transactions t
+		WHERE t.account_id = $1 AND t.type = 'expense' AND t.date BETWEEN $2 AND $3
+		AND NOT EXISTS (SELECT 1 FROM debt_plans p WHERE p.purchase_transaction_id = t.id)
+		AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id AND c.system_kind IN ('TRANSFER_OUT', 'WITHDRAW'))
+		GROUP BY t.category_id ORDER BY SUM(t.amount) DESC`, c.id, start, end)
+	if err != nil {
+		return nil, fmt.Errorf("card spend: %w", err)
+	}
+	defer rows.Close()
+	type row struct {
+		id     *uuid.UUID
+		amount float64
+	}
+	var list []row
+	var ids []uuid.UUID
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.amount); err != nil {
+			return nil, err
+		}
+		list = append(list, r)
+		if r.id != nil {
+			ids = append(ids, *r.id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	refs, err := shared.LoadCategoryRefs(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CardSpend, 0, len(list))
+	for _, r := range list {
+		sp := CardSpend{Amount: round2(r.amount)}
+		if r.id != nil {
+			if ref, ok := refs[*r.id]; ok {
+				sp.Category = &ref
+			}
+		}
+		out = append(out, sp)
+	}
+	return out, nil
+}
+
+// cardUpcoming — what the card's own recurrings (expenses from it; installments are billed by
+// their plans) still have to record in start..end.
+func (s *Service) cardUpcoming(ctx context.Context, userID uuid.UUID, c cardRow, start, end, today time.Time) (float64, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+ruleColumns+` FROM recurrings WHERE user_id = $1 AND account_id = $2
+		AND type = 'expense' AND kind <> 'installment'`, userID, c.id)
+	if err != nil {
+		return 0, err
+	}
+	var rules []*Rule
+	for rows.Next() {
+		r, err := scanRule(rows)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		rules = append(rules, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	occs, err := s.occsInRange(ctx, s.db, userID, activeOnly(rules), start, end, today, true)
+	if err != nil {
+		return 0, err
+	}
+	sum := 0.0
+	for _, o := range occs {
+		if o.expected() && o.draft.Amount != nil {
+			sum += *o.draft.Amount
+		}
+	}
+	return round2(sum), nil
+}
+
+// planLeft — a card plan still has something to pay: an installment not billed yet, or one billed
+// in the last bill while that bill is not paid in full.
+func planLeft(p PlanView, bill CardBill) bool {
+	for _, x := range p.Installments {
+		if x.Status == "paid" || x.Status == "skipped" {
+			continue
+		}
+		if x.DueDate > bill.CycleEnd || bill.Left > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) cardSummaries(ctx context.Context, userID uuid.UUID, only *uuid.UUID, tz string) ([]CardSummary, error) {
@@ -152,6 +277,20 @@ func (s *Service) cardSummaries(ctx context.Context, userID uuid.UUID, only *uui
 		if sm.Bill, err = cardBill(ctx, s.db, userID, c, today.AddDate(0, 0, 1)); err != nil {
 			return nil, err
 		}
+		start, end := cardOpenCycle(c.statement, today)
+		if sm.Current, err = cardBillOf(ctx, s.db, userID, c, start, end); err != nil {
+			return nil, err
+		}
+		if c.dueDay != nil {
+			d := nextDay(end, int(*c.dueDay)).Format(dateLayout)
+			sm.Current.DueDate = &d
+		}
+		if sm.CurrentSpend, err = cardSpendOf(ctx, s.db, c, start, end); err != nil {
+			return nil, err
+		}
+		if sm.Upcoming, err = s.cardUpcoming(ctx, userID, c, start, end, today); err != nil {
+			return nil, err
+		}
 		billed, _ := time.Parse(dateLayout, sm.Bill.CycleEnd)
 		if err := s.db.QueryRow(ctx, `SELECT COALESCE(SUM(i.principal), 0)::float8 FROM debt_installments i
 			JOIN debt_plans p ON p.id = i.debt_plan_id WHERE p.account_id = $1 AND p.user_id = $2
@@ -164,7 +303,7 @@ func (s *Service) cardSummaries(ctx context.Context, userID uuid.UUID, only *uui
 			return nil, err
 		}
 		for _, p := range plans.Data {
-			if !p.Closed {
+			if !p.Closed && planLeft(p, sm.Bill) {
 				sm.Plans = append(sm.Plans, p)
 			}
 		}

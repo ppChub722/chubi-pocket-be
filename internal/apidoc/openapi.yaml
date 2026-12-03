@@ -12080,17 +12080,26 @@ components:
         left: { $ref: '#/components/schemas/Money', description: 'What a card bill reminder round starts with.' }
     CardSummary:
       type: object
-      required: [account, owed, credit_limit, statement_day, due_day, bill, unbilled, plans, recurring_id]
+      required: [account, owed, credit_limit, statement_day, due_day, bill, current, current_spend, upcoming, unbilled, plans, recurring_id]
       properties:
         account: { $ref: '#/components/schemas/AccountRef' }
         owed: { $ref: '#/components/schemas/Money' }
         credit_limit: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
         statement_day: { type: [integer, 'null'] }
         due_day: { type: [integer, 'null'] }
-        bill: { $ref: '#/components/schemas/CardBill' }
+        bill: { $ref: '#/components/schemas/CardBill', description: 'The last closed cycle.' }
+        current: { $ref: '#/components/schemas/CardBill', description: 'The open cycle: spent so far + the installments due in it; due_date = the next bill''s.' }
+        current_spend: { type: array, items: { $ref: '#/components/schemas/CardSpend' }, description: 'The open cycle''s spending by category, largest first.' }
+        upcoming: { $ref: '#/components/schemas/Money', description: 'Recurring rounds still to come from the card in the open cycle.' }
         unbilled: { $ref: '#/components/schemas/Money' }
-        plans: { type: array, items: { $ref: '#/components/schemas/RecurringPlan' } }
+        plans: { type: array, items: { $ref: '#/components/schemas/RecurringPlan' }, description: 'Plans with something left: an installment not billed yet, or one in the last bill while that bill is not paid in full.' }
         recurring_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
+    CardSpend:
+      type: object
+      required: [category, amount]
+      properties:
+        category: { oneOf: [{ $ref: '#/components/schemas/CategoryRef' }, { type: 'null' }] }
+        amount: { $ref: '#/components/schemas/Money' }
     CardSummaryList:
       type: object
       required: [data]
