@@ -13,14 +13,17 @@ import (
 	"github.com/ppChub722/chubi-pocket-be/internal/platform/apierr"
 )
 
-// CardInstallmentTx — quick create "ผ่อน" (0.4.3): the purchase is on the card at full price; this
-// makes its debt plan: the card is the creditor (the debt is its balance: no debt row, no reminder;
-// the card's bill pays the rounds), count installments from the card's next statement. Wired into
-// transactions.WithInstallments; answers the plan's id.
+// CardInstallmentTx — quick create "ผ่อน": the purchase is on the card at full price; this makes its
+// installment recurring (2026-12-04, a plan on a recurring): an expense on the card, count rounds from
+// the card's next statement, paid by the card's bill (no transaction of its own). Wired into
+// transactions.WithInstallments; answers the recurring's id.
 func (s *Service) CardInstallmentTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, purchase transactions.TransactionDetail,
 	in transactions.InstallmentRequest) (uuid.UUID, error) {
 	if purchase.AccountID == nil {
 		return uuid.Nil, transactions.ErrInstallmentInvalid
+	}
+	if in.Count < 1 || in.Count > 600 {
+		return uuid.Nil, apierr.Wrap(transactions.ErrInstallmentInvalid, "invalid installment", apierr.Field("installment.count", apierr.FieldInvalid))
 	}
 	var statement *int32
 	if err := tx.QueryRow(ctx, `SELECT statement_date FROM accounts WHERE id = $1`, *purchase.AccountID).Scan(&statement); err != nil {
@@ -43,20 +46,19 @@ func (s *Service) CardInstallmentTx(ctx context.Context, tx pgx.Tx, userID uuid.
 	if method == "" {
 		method = "none"
 	}
-	name := "ผ่อน"
-	switch {
-	case purchase.Description != nil && *purchase.Description != "":
-		name = *purchase.Description
-	case purchase.Category != nil:
-		name = purchase.Category.Name
+	name := planName(purchase.Description, purchase.Category)
+	count := in.Count
+	today, err := s.today(ctx, userID, "")
+	if err != nil {
+		return uuid.Nil, err
 	}
-	if r := []rune(name); len(r) > 100 {
-		name = string(r[:100])
-	}
-	pin := &DebtPlanInput{Name: &name, CategoryID: purchase.CategoryID, Creditor: CreditorInput{AccountID: purchase.AccountID},
-		Plan: PlanInput{Principal: purchase.Amount, Count: in.Count, StartDate: first.Format(dateLayout), InterestMethod: method,
-			InterestRate: in.InterestRate, InstallmentAmount: in.InstallmentAmount}}
-	p, _, err := s.createPlanTx(ctx, tx, userID, pin, &purchase.ID)
+	line := LineInput{Type: ptr(TypeExpense), CategoryID: purchase.CategoryID, Amount: in.InstallmentAmount,
+		Source: SourceInput{AccountID: purchase.AccountID},
+		Schedule: &Schedule{RecurrenceRule: RecurrenceRule{Freq: "monthly", Interval: 1, Monthly: &Monthly{Mode: "day"},
+			MonthDays: []int{first.Day()}}, StartDate: first.Format(dateLayout), End: &RecurrenceEnd{Kind: "count", Count: &count}},
+		Plan: &LinePlanInput{Principal: purchase.Amount, InterestMethod: method, InterestRate: in.InterestRate}}
+	id, _, err := s.createRecurringTx(ctx, tx, userID, RecurringInput{Name: &name, TrackingType: ptr("installment"),
+		Lines: []LineInput{line}}, minDate(today, first))
 	if err != nil {
 		if errors.Is(err, ErrPlanInvalid) {
 			fields := apierr.FieldsOf(err)
@@ -65,12 +67,25 @@ func (s *Service) CardInstallmentTx(ctx context.Context, tx pgx.Tx, userID uuid.
 			}
 			return uuid.Nil, apierr.Wrap(transactions.ErrInstallmentInvalid, "invalid installment", fields...)
 		}
+		if errors.Is(err, ErrValidation) {
+			return uuid.Nil, transactions.ErrInstallmentInvalid
+		}
 		return uuid.Nil, err
 	}
-	return p.ID, nil
+	if _, err := tx.Exec(ctx, `UPDATE recurrings SET purchase_transaction_id = $2 WHERE id = $1`, id, purchase.ID); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
 }
 
-// nextDay — the first date after d on day-of-month day (31 = the month's last day).
+func minDate(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+// nextDay — the first day-of-month day after d (a short month clamps).
 func nextDay(d time.Time, day int) time.Time {
 	c := clampDay(d.Year(), d.Month(), day)
 	if !c.After(d) {

@@ -114,14 +114,15 @@ func cardOpenCycle(statement *int16, today time.Time) (time.Time, time.Time) {
 }
 
 // cardBill — the bill of card c for the cycle that closed before ref.
-func cardBill(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, ref time.Time) (CardBill, error) {
+func cardBill(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, ref time.Time, rounds []Installment) (CardBill, error) {
 	start, end := cardCycle(c.statement, ref)
-	return cardBillOf(ctx, q, userID, c, start, end)
+	return cardBillOf(ctx, q, userID, c, start, end, rounds)
 }
 
-// cardBillOf — card c's bill for the cycle start..end: its spending, the installments due in it,
-// and what went into the card after it closed.
-func cardBillOf(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, start, end time.Time) (CardBill, error) {
+// cardBillOf — card c's bill for the cycle start..end: its spending (plan purchases left out: their
+// rounds are billed instead), the plan rounds due in it (rounds: the card's, cardPlanRounds), and
+// what went into the card after it closed.
+func cardBillOf(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, start, end time.Time, rounds []Installment) (CardBill, error) {
 	b := CardBill{CycleStart: start.Format(dateLayout), CycleEnd: end.Format(dateLayout)}
 	if c.dueDay != nil {
 		d := nextDay(end, int(*c.dueDay))
@@ -130,15 +131,19 @@ func cardBillOf(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, 
 	}
 	err := q.QueryRow(ctx, `SELECT
 		COALESCE((SELECT SUM(t.amount) FROM transactions t WHERE t.account_id = $1 AND t.type = 'expense'
-			AND t.date BETWEEN $2 AND $3 AND NOT EXISTS (SELECT 1 FROM debt_plans p WHERE p.purchase_transaction_id = t.id)
+			AND t.date BETWEEN $2 AND $3 AND NOT EXISTS (SELECT 1 FROM recurrings p WHERE p.purchase_transaction_id = t.id)
 			AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id AND c.system_kind IN ('TRANSFER_OUT', 'WITHDRAW'))), 0)::float8,
-		COALESCE((SELECT SUM(i.amount) FROM debt_installments i JOIN debt_plans p ON p.id = i.debt_plan_id
-			WHERE p.account_id = $1 AND p.user_id = $4 AND NOT i.skipped AND i.due_date BETWEEN $2 AND $3), 0)::float8,
 		COALESCE((SELECT SUM(t.amount) FROM transactions t JOIN categories c ON c.id = t.category_id
 			WHERE t.account_id = $1 AND t.type IN ('transfer', 'income') AND t.date > $3 AND c.system_kind IN ('TRANSFER_IN', 'DEPOSIT')), 0)::float8`,
-		c.id, start, end, userID).Scan(&b.Spending, &b.Installments, &b.Paid)
+		c.id, start, end).Scan(&b.Spending, &b.Paid)
 	if err != nil {
 		return b, fmt.Errorf("card bill: %w", err)
+	}
+	from, to := start.Format(dateLayout), end.Format(dateLayout)
+	for _, x := range rounds {
+		if x.DueDate >= from && x.DueDate <= to {
+			b.Installments += x.Amount
+		}
 	}
 	b.Spending, b.Installments, b.Paid = round2(b.Spending), round2(b.Installments), round2(b.Paid)
 	b.Total = round2(b.Spending + b.Installments)
@@ -152,7 +157,7 @@ func cardBillOf(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, 
 func cardSpendOf(ctx context.Context, q shared.Querier, c cardRow, start, end time.Time) ([]CardSpend, error) {
 	rows, err := q.Query(ctx, `SELECT t.category_id, SUM(t.amount)::float8 FROM transactions t
 		WHERE t.account_id = $1 AND t.type = 'expense' AND t.date BETWEEN $2 AND $3
-		AND NOT EXISTS (SELECT 1 FROM debt_plans p WHERE p.purchase_transaction_id = t.id)
+		AND NOT EXISTS (SELECT 1 FROM recurrings p WHERE p.purchase_transaction_id = t.id)
 		AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id AND c.system_kind IN ('TRANSFER_OUT', 'WITHDRAW'))
 		GROUP BY t.category_id ORDER BY SUM(t.amount) DESC`, c.id, start, end)
 	if err != nil {
@@ -229,14 +234,14 @@ func (s *Service) cardUpcoming(ctx context.Context, userID uuid.UUID, c cardRow,
 	return round2(sum), nil
 }
 
-// planLeft — a card plan still has something to pay: an installment not billed yet, or one billed
-// in the last bill while that bill is not paid in full.
+// planLeft — a card plan still has something to pay: a round not billed yet, or one in the last bill
+// while that bill is not paid in full (a billed round reads paid: the card holds it until the bill).
 func planLeft(p PlanView, bill CardBill) bool {
 	for _, x := range p.Installments {
-		if x.Status == "paid" || x.Status == "skipped" {
+		if x.Status == "skipped" {
 			continue
 		}
-		if x.DueDate > bill.CycleEnd || bill.Left > 0 {
+		if x.DueDate > bill.CycleEnd || (bill.Left > 0 && x.DueDate >= bill.CycleStart) {
 			return true
 		}
 	}
@@ -274,11 +279,15 @@ func (s *Service) cardSummaries(ctx context.Context, userID uuid.UUID, only *uui
 			v := int(*c.dueDay)
 			sm.DueDay = &v
 		}
-		if sm.Bill, err = cardBill(ctx, s.db, userID, c, today.AddDate(0, 0, 1)); err != nil {
+		rounds, plans, err := cardPlanRounds(ctx, s.db, userID, c.id, today)
+		if err != nil {
+			return nil, err
+		}
+		if sm.Bill, err = cardBill(ctx, s.db, userID, c, today.AddDate(0, 0, 1), rounds); err != nil {
 			return nil, err
 		}
 		start, end := cardOpenCycle(c.statement, today)
-		if sm.Current, err = cardBillOf(ctx, s.db, userID, c, start, end); err != nil {
+		if sm.Current, err = cardBillOf(ctx, s.db, userID, c, start, end, rounds); err != nil {
 			return nil, err
 		}
 		if c.dueDay != nil {
@@ -291,18 +300,17 @@ func (s *Service) cardSummaries(ctx context.Context, userID uuid.UUID, only *uui
 		if sm.Upcoming, err = s.cardUpcoming(ctx, userID, c, start, end, today); err != nil {
 			return nil, err
 		}
-		billed, _ := time.Parse(dateLayout, sm.Bill.CycleEnd)
-		if err := s.db.QueryRow(ctx, `SELECT COALESCE(SUM(i.principal), 0)::float8 FROM debt_installments i
-			JOIN debt_plans p ON p.id = i.debt_plan_id WHERE p.account_id = $1 AND p.user_id = $2
-			AND i.paid_at IS NULL AND NOT i.skipped AND i.due_date > $3`, c.id, userID, billed).Scan(&sm.Unbilled); err != nil {
-			return nil, err
+		for _, x := range rounds {
+			if x.DueDate > sm.Bill.CycleEnd {
+				sm.Unbilled += x.Principal
+			}
 		}
 		sm.Unbilled = round2(sm.Unbilled)
-		plans, err := s.ListDebtPlans(ctx, userID, &c.id, tz)
+		views, err := s.planViews(ctx, userID, plans, today)
 		if err != nil {
 			return nil, err
 		}
-		for _, p := range plans.Data {
+		for _, p := range views {
 			if !p.Closed && planLeft(p, sm.Bill) {
 				sm.Plans = append(sm.Plans, p)
 			}
@@ -353,7 +361,11 @@ func cardBillPrefill(ctx context.Context, q shared.Querier, userID, card uuid.UU
 	if !ok {
 		return nil, nil
 	}
-	b, err := cardBill(ctx, rq, userID, cards[0], date)
+	rounds, _, err := cardPlanRounds(ctx, q, userID, card, date)
+	if err != nil {
+		return nil, err
+	}
+	b, err := cardBill(ctx, rq, userID, cards[0], date, rounds)
 	if err != nil || b.Left <= 0 {
 		return nil, err
 	}

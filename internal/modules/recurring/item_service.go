@@ -42,24 +42,10 @@ func applyItemInput(it *itemRecord, in *RecurringInput) error {
 	return nil
 }
 
-// resolveTargetTx — a debt rule's counterparty name (a contact's live name, an institution's name)
-// and plan, checked to be mine and active.
+// resolveTargetTx — a debt rule's counterparty name (a contact's live name, an institution's name),
+// checked to be mine and active.
 func resolveTargetTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, t *ruleTarget) error {
 	t.counterpartName = ""
-	if t.DebtPlanID != nil {
-		p, err := getPlan(ctx, tx, userID, *t.DebtPlanID, false)
-		if err != nil {
-			return err
-		}
-		if p.isCard() { // a card plan is paid by its card's bill
-			return apierr.Wrap(ErrValidation, "a card plan takes no rule: pay the card bill",
-				apierr.Field("debt_plan_id", apierr.FieldInvalid))
-		}
-		if p.ClosedAt != nil {
-			return ErrInvalidTransition
-		}
-		t.setPlan(p)
-	}
 	switch {
 	case t.InstitutionID != nil:
 		if err := institutions.CheckOwned(ctx, tx, userID, *t.InstitutionID, true); err != nil {
@@ -108,7 +94,7 @@ func (s *Service) applyLineInputTx(ctx context.Context, tx pgx.Tx, it *itemRecor
 		r.RepaysRuleID, r.ContactID, r.PersonName = &o.ID, o.PaidByContactID, o.PaidByPersonName
 	}
 	r.DebtKind = nil
-	if t.Type == TypeDebt && t.DebtPlanID == nil && in.DebtKind != nil {
+	if t.Type == TypeDebt && in.DebtKind != nil {
 		if *in.DebtKind != DebtKindDebt && *in.DebtKind != DebtKindRepayment {
 			return ErrValidation
 		}
@@ -149,7 +135,7 @@ func (s *Service) applyLineInputTx(ctx context.Context, tx pgx.Tx, it *itemRecor
 	switch {
 	case in.AmountMode != nil && *in.AmountMode != AmountFixed && *in.AmountMode != AmountAsk:
 		return ErrValidation
-	case r.RepaysRuleID != nil || t.DebtPlanID != nil:
+	case r.RepaysRuleID != nil || in.Plan != nil:
 	case in.AmountMode != nil:
 		mode = *in.AmountMode
 	case in.Amount == nil:
@@ -165,12 +151,8 @@ func (s *Service) applyLineInputTx(ctx context.Context, tx pgx.Tx, it *itemRecor
 	switch {
 	case in.Amount != nil && *in.Amount < 0:
 		return ErrValidation
-	case t.DebtPlanID != nil:
-		v, err := nextInstallmentAmount(ctx, tx, *t.DebtPlanID)
-		if err != nil {
-			return err
-		}
-		r.Amount = v
+	case in.Plan != nil && in.Amount == nil: // a plan works its installment out (fixed: sent)
+		r.Amount = 0
 	case in.Amount != nil:
 		r.Amount = math.Round(*in.Amount*100) / 100 // ask: a hint the round starts with
 	case mode == AmountAsk || r.RepaysRuleID != nil:
@@ -216,6 +198,10 @@ func (s *Service) applyLineInputTx(ctx context.Context, tx pgx.Tx, it *itemRecor
 		}
 		r.GeneratedUntil, r.TotalCount = nil, nil
 	}
+	// a plan works its installment out before the kind is checked (an installment needs an amount)
+	if err := applyPlanInputTx(ctx, tx, r, in.Plan); err != nil {
+		return err
+	}
 	r.Kind = lineKind(&t, r.EndKind, r.AmountMode)
 	if r.RepaysRuleID != nil {
 		r.Kind = KindDebt
@@ -255,42 +241,54 @@ func (s *Service) CreateRecurring(ctx context.Context, userID uuid.UUID, in Recu
 	if err != nil {
 		return nil, err
 	}
-	it := &itemRecord{UserID: userID, Status: "active"}
-	if err := applyItemInput(it, &in); err != nil {
-		return nil, err
-	}
-	if len(in.Lines) != 1 { // one recurring = one template (rules dropped 2026-12-01)
-		return nil, ErrValidation
-	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := saveItemRecordTx(ctx, tx, it); err != nil {
-		return nil, err
-	}
-	for i, li := range in.Lines {
-		r := &Rule{}
-		if err := s.applyLineInputTx(ctx, tx, it, r, li, today); err != nil {
-			return nil, err
-		}
-		if i == 0 {
-			r.ID = it.ID // the first rule shares the recurring's id (old links open the right one)
-			if err := insertRuleTx(ctx, tx, r); err != nil {
-				return nil, err
-			}
-		} else if err := saveRuleTx(ctx, tx, r); err != nil {
-			return nil, err
-		}
-	}
-	if err := saveItemRecordTx(ctx, tx, it); err != nil {
+	id, touched, err := s.createRecurringTx(ctx, tx, userID, in, today)
+	if err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return s.afterItemWrite(ctx, userID, it.ID, tz, nil)
+	return s.afterItemWrite(ctx, userID, id, tz, touched)
+}
+
+// createRecurringTx — a new recurring (one template) in the caller's transaction; a loan plan books
+// its opening debt. Answers its id and the wallets it moved.
+func (s *Service) createRecurringTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in RecurringInput, today time.Time) (uuid.UUID, []uuid.UUID, error) {
+	it := &itemRecord{UserID: userID, Status: "active"}
+	if err := applyItemInput(it, &in); err != nil {
+		return uuid.Nil, nil, err
+	}
+	if len(in.Lines) != 1 { // one recurring = one template (rules dropped 2026-12-01)
+		return uuid.Nil, nil, ErrValidation
+	}
+	if err := saveItemRecordTx(ctx, tx, it); err != nil {
+		return uuid.Nil, nil, err
+	}
+	li := in.Lines[0]
+	r := &Rule{}
+	if err := s.applyLineInputTx(ctx, tx, it, r, li, today); err != nil {
+		return uuid.Nil, nil, err
+	}
+	r.ID = it.ID // the rule shares the recurring's id (old links open the right one)
+	if err := insertRuleTx(ctx, tx, r); err != nil {
+		return uuid.Nil, nil, err
+	}
+	if err := saveItemRecordTx(ctx, tx, it); err != nil {
+		return uuid.Nil, nil, err
+	}
+	var touched []uuid.UUID
+	if r.isPlan() {
+		var err error
+		if touched, err = s.planOpeningTx(ctx, tx, userID, r, li.Plan, today); err != nil {
+			return uuid.Nil, nil, err
+		}
+	}
+	return it.ID, touched, nil
 }
 
 // UpdateRecurring — the recurring's own fields (full replace) and, when sent, its rules (with id =
@@ -405,12 +403,11 @@ func (r *Rule) autoAcceptOn(def bool) bool {
 // ruleViews — the page-ready views of rules (any recurrings), in rules' order, each with its Rule n.
 type ruleViews struct {
 	lines []Line
-	plans map[uuid.UUID]*planRecord
 }
 
 // complete — rules holds every rule of its recurrings, oldest first (Rule n is worked out here, no read).
 func (s *Service) ruleViewsOf(ctx context.Context, userID uuid.UUID, today time.Time, rules []*Rule, complete bool) (*ruleViews, []Recurring, error) {
-	out := &ruleViews{lines: make([]Line, 0, len(rules)), plans: map[uuid.UUID]*planRecord{}}
+	out := &ruleViews{lines: make([]Line, 0, len(rules))}
 	if len(rules) == 0 {
 		return out, nil, nil
 	}
@@ -418,16 +415,13 @@ func (s *Service) ruleViewsOf(ctx context.Context, userID uuid.UUID, today time.
 	if err != nil {
 		return nil, nil, err
 	}
-	var catIDs, tagIDs, goalIDs, planIDs []uuid.UUID
+	var catIDs, tagIDs, goalIDs []uuid.UUID
 	for _, r := range rules {
 		if r.CategoryID != nil {
 			catIDs = append(catIDs, *r.CategoryID)
 		}
 		if r.GoalID != nil {
 			goalIDs = append(goalIDs, *r.GoalID)
-		}
-		if r.DebtPlanID != nil {
-			planIDs = append(planIDs, *r.DebtPlanID)
 		}
 		tagIDs = append(tagIDs, r.TagIDs...)
 	}
@@ -441,9 +435,6 @@ func (s *Service) ruleViewsOf(ctx context.Context, userID uuid.UUID, today time.
 	}
 	goals, err := shared.LoadSavingGoalRefs(ctx, s.db, goalIDs)
 	if err != nil {
-		return nil, nil, err
-	}
-	if out.plans, err = plansByID(ctx, s.db, userID, planIDs); err != nil {
 		return nil, nil, err
 	}
 	cps, err := s.counterparties(ctx, userID, rules)
@@ -498,7 +489,7 @@ func (s *Service) ruleViewsOf(ctx context.Context, userID uuid.UUID, today time.
 			ln.Counterparty = &c
 			t := targetOf(r)
 			ln.DebtDirection = t.DebtDirection
-			if r.DebtKind != nil && *r.DebtKind == DebtKindRepayment && r.DebtPlanID == nil {
+			if r.DebtKind != nil && *r.DebtKind == DebtKindRepayment && !r.isPlan() {
 				ln.EndText = ptr("debt_cleared")
 			}
 			if r.amountMode() == AmountAsk && perPerson[c.Key] > 1 {
@@ -541,7 +532,7 @@ func ruleSeqs(ctx context.Context, q shared.Querier, userID uuid.UUID, rules []*
 func (s *Service) personRuleCounts(ctx context.Context, userID uuid.UUID, rules []*Rule, out map[string]int) error {
 	var keys []string
 	for _, r := range rules {
-		if r.Type == typeDebt && r.InstitutionID == nil && r.DebtPlanID == nil && r.amountMode() == AmountAsk {
+		if r.Type == typeDebt && r.InstitutionID == nil && !r.isPlan() && r.amountMode() == AmountAsk {
 			keys = append(keys, shared.DebtKey(r.ContactID, derefStr(r.PersonName)))
 		}
 	}
@@ -550,7 +541,7 @@ func (s *Service) personRuleCounts(ctx context.Context, userID uuid.UUID, rules 
 	}
 	rows, err := s.db.Query(ctx, `SELECT k, COUNT(*) FROM (SELECT CASE WHEN contact_id IS NOT NULL THEN 'c:' || contact_id::text
 			ELSE 'n:' || LOWER(TRIM(person_name)) END AS k
-		FROM recurrings WHERE user_id = $1 AND type = 'debt' AND institution_id IS NULL AND debt_plan_id IS NULL
+		FROM recurrings WHERE user_id = $1 AND type = 'debt' AND institution_id IS NULL AND principal IS NULL
 			AND status <> 'archived') x WHERE k = ANY($2) GROUP BY k`, userID, keys)
 	if err != nil {
 		return fmt.Errorf("person rules: %w", err)
@@ -570,7 +561,7 @@ func (s *Service) personRuleCounts(ctx context.Context, userID uuid.UUID, rules 
 }
 
 // touchesOf — what a recurring's rules touch on other pages (spec §3 "รายการประจำ has 2 sections").
-func touchesOf(lines []Line, plans map[uuid.UUID]*planRecord) []Touch {
+func touchesOf(lines []Line) []Touch {
 	out := []Touch{}
 	seen := map[string]bool{}
 	add := func(t Touch) {
@@ -584,13 +575,7 @@ func touchesOf(lines []Line, plans map[uuid.UUID]*planRecord) []Touch {
 		if ln.Goal != nil {
 			add(Touch{Kind: "goal", ID: ln.Goal.ID, Name: ln.Goal.Name})
 		}
-		if ln.DebtPlanID != nil {
-			name := ""
-			if p, ok := plans[*ln.DebtPlanID]; ok {
-				name = p.Name
-			}
-			add(Touch{Kind: "plan", ID: *ln.DebtPlanID, Name: name})
-		} else if c := ln.Counterparty; c != nil {
+		if c := ln.Counterparty; c != nil {
 			t := Touch{Kind: c.Kind, Key: c.Key, Name: c.Name}
 			if c.Institution != nil {
 				t.ID = c.Institution.ID
@@ -635,11 +620,11 @@ func (s *Service) itemPages(ctx context.Context, userID uuid.UUID, today time.Ti
 			Stats: ItemStats{Series: []Point{}}, AccountBalances: []shared.WalletBalance{}, Effects: shared.NewEffects()}
 		allDone := len(byItem[it.ID]) > 0
 		var own []*Rule
-		var plan *planRecord
+		var plan *Rule
 		for _, i := range byItem[it.ID] {
 			own = append(own, lines[i])
-			if r := lines[i]; plan == nil && r.DebtPlanID != nil {
-				plan = rv.plans[*r.DebtPlanID]
+			if r := lines[i]; plan == nil && r.isPlan() {
+				plan = r
 			}
 		}
 		it.Status = effectiveStatus(it.Status, own)
@@ -661,7 +646,7 @@ func (s *Service) itemPages(ctx context.Context, userID uuid.UUID, today time.Ti
 				}
 			}
 		}
-		p.Touches = touchesOf(p.Lines, rv.plans)
+		p.Touches = touchesOf(p.Lines)
 		p.MonthTotal = math.Round(p.MonthTotal*100) / 100
 		if allDone && it.Status != "archived" {
 			p.Status = "done"
@@ -736,13 +721,13 @@ func lineOf(r *Rule, v *Recurring, paidBy map[uuid.UUID]shared.PersonRef) Line {
 	end := v.End
 	mode := r.amountMode()
 	switch {
-	case r.DebtPlanID != nil:
+	case r.isPlan():
 		mode = "schedule"
 	case r.RepaysRuleID != nil:
 		mode = "follow"
 	}
 	ln := Line{ID: r.ID, RecurringID: r.RecurringID, Type: r.Type, CategoryID: r.CategoryID, TagIDs: append([]uuid.UUID{}, r.TagIDs...),
-		Tags: []shared.TagRef{}, GoalID: r.GoalID, DebtPlanID: r.DebtPlanID,
+		Tags: []shared.TagRef{}, GoalID: r.GoalID,
 		Amount: v.Amount, AmountMode: mode, Action: r.action(), RepaysRuleID: r.RepaysRuleID, Account: v.Account,
 		ToAccountID: r.ToAccountID, ToAccount: v.ToAccount,
 		DebtKind: r.DebtKind, Schedule: Schedule{RecurrenceRule: v.Rule, StartDate: v.StartDate, End: &end},

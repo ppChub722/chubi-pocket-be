@@ -80,12 +80,22 @@ type Rule struct {
 	ZeroRounds    int
 	// RecurringID — the recurring this rule sits under; a rule paid by a person (คนจ่ายแทน: a contact,
 	// else the typed name, always kept) instead of a wallet. InstitutionID — a debt rule with an
-	// institution (PersonName then holds its name); DebtPlanID — the plan whose rounds it pays.
+	// institution (PersonName then holds its name).
 	RecurringID      uuid.UUID
 	PaidByContactID  *uuid.UUID
 	PaidByPersonName *string
 	InstitutionID    *uuid.UUID
-	DebtPlanID       *uuid.UUID
+	// The plan of an installment (2026-12-04, debt plans merged in): Principal (nil = not a plan),
+	// InterestMethod none | flat | reducing | fixed (fixed: Amount is the lender's installment),
+	// InterestRate (annual %), Origin purchase | cash, PurchaseTransactionID — the full-price expense
+	// on the card. A card plan is an expense on the card: its rounds are paid by the bill.
+	Principal             *float64
+	InterestMethod        *string
+	InterestRate          *float64
+	Origin                *string
+	PurchaseTransactionID *uuid.UUID
+	// planRounds — the plan's rounds by slot ("YYYY-MM-DD"), set by Service.loadPlan.
+	planRounds map[string]Installment
 	// AmountMode — fixed: the reminder's amount; ask: typed on each round (a round waits for it).
 	AmountMode string
 	// RepaysRuleID — repay_paid_by: the paid_by rule of the same recurring this one pays back (its

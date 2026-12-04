@@ -8,10 +8,11 @@ import (
 	"github.com/google/uuid"
 )
 
-// DebtsOverview — GET /debts/overview, the debts page's one call (2026-12-03): the debt plans,
-// the card bills, and the recurrings that touch each of them or a person (the page's rule chips),
-// keyed "card:<account id>" (into the card) | "plan:<plan id>" | "key:<debt key>" (a person's
-// debt lines without a plan, as GET /recurring?debt_key). The people come from the sync dataset.
+// DebtsOverview — GET /debts/overview, the debts page's one call (2026-12-03): the installment
+// plans (installment recurrings since 2026-12-04), the card bills, and the recurrings that touch each
+// card or person (the page's rule chips), keyed "card:<account id>" (into the card) | "key:<debt key>"
+// (a person's debt lines that are not a plan, as GET /recurring?debt_key). The people come from the
+// sync dataset.
 type DebtsOverview struct {
 	Plans      []PlanView                    `json:"plans"`
 	Cards      []CardSummary                 `json:"cards"`
@@ -19,7 +20,15 @@ type DebtsOverview struct {
 }
 
 func (s *Service) DebtsOverview(ctx context.Context, userID uuid.UUID, tz string) (*DebtsOverview, error) {
-	plans, err := s.ListDebtPlans(ctx, userID, nil, tz)
+	today, err := s.today(ctx, userID, tz)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := s.planRules(ctx, userID, nil)
+	if err != nil {
+		return nil, err
+	}
+	plans, err := s.planViews(ctx, userID, rules, today)
 	if err != nil {
 		return nil, err
 	}
@@ -31,8 +40,8 @@ func (s *Service) DebtsOverview(ctx context.Context, userID uuid.UUID, tz string
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(ctx, `SELECT r.id, r.to_account_id, r.debt_plan_id,
-			CASE WHEN r.type = 'debt' AND r.debt_plan_id IS NULL THEN `+ruleKeySQL+` END
+	rows, err := s.db.Query(ctx, `SELECT r.id, r.to_account_id,
+			CASE WHEN r.type = 'debt' AND r.principal IS NULL THEN `+ruleKeySQL+` END
 		FROM recurrings r WHERE r.user_id = $1 AND r.status <> 'archived'`, userID)
 	if err != nil {
 		return nil, err
@@ -40,19 +49,16 @@ func (s *Service) DebtsOverview(ctx context.Context, userID uuid.UUID, tz string
 	keys := map[uuid.UUID][]string{}
 	for rows.Next() {
 		var (
-			id         uuid.UUID
-			to, planID *uuid.UUID
-			debtKey    *string
+			id      uuid.UUID
+			to      *uuid.UUID
+			debtKey *string
 		)
-		if err := rows.Scan(&id, &to, &planID, &debtKey); err != nil {
+		if err := rows.Scan(&id, &to, &debtKey); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if to != nil {
 			keys[id] = append(keys[id], "card:"+to.String())
-		}
-		if planID != nil {
-			keys[id] = append(keys[id], "plan:"+planID.String())
 		}
 		if debtKey != nil {
 			keys[id] = append(keys[id], "key:"+*debtKey)
@@ -62,7 +68,7 @@ func (s *Service) DebtsOverview(ctx context.Context, userID uuid.UUID, tz string
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	out := &DebtsOverview{Plans: plans.Data, Cards: cards, Recurrings: map[string][]RecurringSummary{}}
+	out := &DebtsOverview{Plans: plans, Cards: cards, Recurrings: map[string][]RecurringSummary{}}
 	if out.Plans == nil {
 		out.Plans = []PlanView{}
 	}

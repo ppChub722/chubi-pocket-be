@@ -27,13 +27,12 @@ type RuleFilter struct {
 	GoalID        *uuid.UUID
 	ContactID     *uuid.UUID
 	InstitutionID *uuid.UUID
-	DebtPlanID    *uuid.UUID
 	DebtKey       string
 }
 
 func (f RuleFilter) empty() bool {
 	return f.AccountID == nil && f.ToAccountID == nil && f.GoalID == nil && f.ContactID == nil &&
-		f.InstitutionID == nil && f.DebtPlanID == nil && f.DebtKey == ""
+		f.InstitutionID == nil && f.DebtKey == ""
 }
 
 // RecurringBrief — a group's head: the recurring the rules sit under.
@@ -158,14 +157,14 @@ func (s *Service) CreateRule(ctx context.Context, userID uuid.UUID, in RuleCreat
 // ---- handlers ----
 
 // pageFilter — a wallet / goal / debt page's filter from the query (account_id, to_account_id,
-// goal_id, contact_id, institution_id, debt_plan_id, debt_key); empty when none is sent.
+// goal_id, contact_id, institution_id, debt_key); empty when none is sent.
 func pageFilter(c *gin.Context) (RuleFilter, bool) {
 	var f RuleFilter
 	for _, p := range []struct {
 		name string
 		dst  **uuid.UUID
 	}{{"account_id", &f.AccountID}, {"to_account_id", &f.ToAccountID}, {"goal_id", &f.GoalID}, {"contact_id", &f.ContactID},
-		{"institution_id", &f.InstitutionID}, {"debt_plan_id", &f.DebtPlanID}} {
+		{"institution_id", &f.InstitutionID}} {
 		id, ok := optionalID(c, p.name)
 		if !ok {
 			return f, false
@@ -220,8 +219,9 @@ func (f RuleFilter) where(args []any) (string, []any) {
 		args = append(args, v)
 		or = append(or, fmt.Sprintf("%s = $%d", col, len(args)))
 	}
-	if f.AccountID != nil {
-		add("r.account_id", *f.AccountID)
+	if f.AccountID != nil { // a card's plans show in its card summary, not its box
+		args = append(args, *f.AccountID)
+		or = append(or, fmt.Sprintf("(r.account_id = $%d AND NOT (r.principal IS NOT NULL AND r.type = 'expense'))", len(args)))
 	}
 	if f.ToAccountID != nil {
 		add("r.to_account_id", *f.ToAccountID)
@@ -235,12 +235,9 @@ func (f RuleFilter) where(args []any) (string, []any) {
 	if f.InstitutionID != nil {
 		add("r.institution_id", *f.InstitutionID)
 	}
-	if f.DebtPlanID != nil {
-		add("r.debt_plan_id", *f.DebtPlanID)
-	}
 	if f.DebtKey != "" {
 		args = append(args, f.DebtKey)
-		or = append(or, fmt.Sprintf("(r.type = 'debt' AND r.debt_plan_id IS NULL AND %s = $%d)", ruleKeySQL, len(args)))
+		or = append(or, fmt.Sprintf("(r.type = 'debt' AND r.principal IS NULL AND %s = $%d)", ruleKeySQL, len(args)))
 	}
 	return "(" + strings.Join(or, " OR ") + ")", args
 }

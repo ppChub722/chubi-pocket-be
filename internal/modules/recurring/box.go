@@ -56,16 +56,23 @@ func (s *Service) GoalBox(ctx context.Context, userID, goalID uuid.UUID, tz stri
 	return s.Box(ctx, userID, RuleFilter{GoalID: &goalID}, tz)
 }
 
-// PersonBoxes — a debt person page: their plans not paid by a recurring, and the recurrings of
-// their debt key.
+// PersonBoxes — a debt person page: their installment plans, and the recurrings of their debt key.
 func (s *Service) PersonBoxes(ctx context.Context, userID uuid.UUID, key, tz string) (any, any, error) {
-	all, err := s.ListDebtPlans(ctx, userID, nil, tz)
+	today, err := s.today(ctx, userID, tz)
+	if err != nil {
+		return nil, nil, err
+	}
+	rules, err := s.planRules(ctx, userID, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	all, err := s.planViews(ctx, userID, rules, today)
 	if err != nil {
 		return nil, nil, err
 	}
 	plans := []PlanView{}
-	for _, p := range all.Data {
-		if p.Creditor.Key == key && p.RecurringID == nil {
+	for _, p := range all {
+		if p.Creditor.Key == key {
 			plans = append(plans, p)
 		}
 	}

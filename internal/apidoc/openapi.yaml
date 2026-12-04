@@ -3967,7 +3967,6 @@ paths:
         - { name: goal_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
         - { name: contact_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
         - { name: institution_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
-        - { name: debt_plan_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
         - { name: debt_key, in: query, description: 'A debt page: c: / n: / i: key.', schema: { type: string } }
         - { name: category_id, in: query, description: 'Picker hint (with for_type): the transaction''s category; settings with it are likely: true and first.', schema: { $ref: '#/components/schemas/Uuid' } }
         - { name: amount, in: query, description: 'Picker hint (with for_type): the transaction''s amount; settings within ±5% are likely: true and first.', schema: { type: number, exclusiveMinimum: 0 } }
@@ -4269,40 +4268,12 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
       x-breaking: 'New (0.4.0-2).'
-  /debt-plans:
-    get:
-      tags: [Debts]
-      summary: My debt plans (ผ่อน / loans in installments)
-      operationId: listDebtPlans
-      description: '0.4.3: open first, then newest. ?account_id = only the plans on that card / PayLater wallet.'
-      parameters:
-        - { name: account_id, in: query, schema: { $ref: '#/components/schemas/Uuid' } }
-      responses:
-        '200': { description: 'The plans.', content: { application/json: { schema: { $ref: '#/components/schemas/DebtPlanList' } } } }
-        '400': { $ref: '#/components/responses/ValidationError' }
+  /recurring/plan-preview:
     post:
-      tags: [Debts]
-      summary: Create a debt plan
-      operationId: createDebtPlan
-      description: |
-        0.4.3: the creditor is exactly one of a card / PayLater wallet (the card holds the debt: no debt row; its bill pays the rounds), an institution, a contact or a typed name.
-        origin purchase (default; I owe only): the full price is my expense today (no wallet: the lender paid) + a ledger-only debt row. origin cash: the debt row of the money lent / borrowed, with its wallet transaction when plan.opening_account_id is sent.
-        A card plan books nothing (the purchase is on the card already). 400 PLAN_INVALID with details.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/DebtPlanInput' }
-      responses:
-        '201': { description: 'The plan.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringPlan' } } } }
-        '400': { $ref: '#/components/responses/ValidationError' }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /debt-plans/preview:
-    post:
-      tags: [Debts]
-      summary: Preview a plan's installments (nothing saved)
-      operationId: previewDebtPlan
-      description: 'interest_method none (principal split evenly, the last takes the rounding) | flat (annual flat rate on the full principal) | reducing (annual rate on the balance left, equal payments) | fixed (the lender''s installment_amount; above the principal = interest) | manual (installments as typed). Due dates: start_date then every month (day 31 = the month''s last day). 400 PLAN_INVALID with details.'
+      tags: [Recurring]
+      summary: Preview an installment plan (nothing saved)
+      operationId: previewRecurringPlan
+      description: '2026-12-04 (debt plans merged into recurrings): interest_method none (principal split evenly, the last takes the rounding) | flat (annual flat rate on the full principal) | reducing (annual rate on the balance left, equal payments) | fixed (the lender''s installment_amount; above the principal = interest). Due dates: start_date then every month (day 31 = the month''s last day). 400 PLAN_INVALID with details.'
       requestBody:
         required: true
         content:
@@ -4311,74 +4282,12 @@ paths:
       responses:
         '200': { description: 'The installments.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringInstallmentList' } } } }
         '400': { $ref: '#/components/responses/ValidationError' }
-  /debt-plans/{id}:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-    get:
-      tags: [Debts]
-      summary: A debt plan
-      operationId: getDebtPlan
-      responses:
-        '200': { description: 'The plan.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringPlan' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
-    put:
-      tags: [Debts]
-      summary: Edit a debt plan
-      operationId: updateDebtPlan
-      description: 'Its own fields; plan = the installments worked out again (ticks kept by seq). The creditor, direction and origin stay.'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/DebtPlanUpdate' }
-      responses:
-        '200': { description: 'The plan.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringPlan' } } } }
-        '400': { $ref: '#/components/responses/ValidationError' }
-        '404': { $ref: '#/components/responses/NotFound' }
-    delete:
-      tags: [Debts]
-      summary: Delete a debt plan
-      operationId: deleteDebtPlan
-      description: 'The plan, its installments and the recurring item that pays it go; its debt rows stay as general debts of the creditor.'
-      responses:
-        '204': { description: 'Deleted.' }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /debt-plans/{id}/close:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-    post:
-      tags: [Debts]
-      summary: Close the plan early ("ปิดแผนก่อนกำหนด")
-      operationId: closeDebtPlan
-      description: 'Every unticked installment is skipped; the ticked ones stay as history; the item that pays it is archived. 409 INVALID_TRANSITION when closed already.'
-      responses:
-        '200': { description: 'The plan.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringPlan' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: '409 INVALID_TRANSITION.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-  /debt-plans/{id}/pay:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-    post:
-      tags: [Debts]
-      summary: Pay one installment ("จ่ายงวดนี้")
-      operationId: payDebtPlanInstallment
-      description: 'seq (default the oldest open one) paid from account_id: a repayment row of its principal (+ its wallet transaction) and its interest as a ดอกเบี้ย transaction (INTEREST_PAID; INTEREST_RECEIVED when they owe me); no account_id = ledger only, no interest row. Ticked. A card plan: 409 INVALID_TRANSITION (its bill pays it).'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/DebtPlanPayInput' }
-      responses:
-        '200': { description: 'The plan.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringPlan' } } } }
-        '400': { $ref: '#/components/responses/ValidationError' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: '409 INVALID_TRANSITION / NOTHING_OWED.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   /debts/overview:
     get:
       tags: [Debts]
       summary: The debts page in one call
       operationId: getDebtsOverview
-      description: '2026-12-03 (one call per page): the debt plans, the card bills and the recurrings touching each card / plan / person, keyed (see DebtsOverview). The people list comes from the sync dataset.'
+      description: '2026-12-03 (one call per page): the installment plans (installment recurrings since 2026-12-04), the card bills and the recurrings touching each card / person, keyed (see DebtsOverview). The people list comes from the sync dataset.'
       responses:
         '200': { description: 'The page.', content: { application/json: { schema: { $ref: '#/components/schemas/DebtsOverview' } } } }
   /card-summaries:
@@ -4398,70 +4307,6 @@ paths:
       operationId: getCardSummary
       responses:
         '200': { description: 'The card.', content: { application/json: { schema: { $ref: '#/components/schemas/CardSummary' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /debt-plans/{id}/installments:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-    get:
-      tags: [Debts]
-      summary: A plan's installments
-      operationId: listDebtPlanInstallments
-      responses:
-        '200': { description: 'Every installment, in order.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringInstallmentList' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /debt-plans/{id}/installments/{seq}:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/SeqPath' }
-    put:
-      tags: [Debts]
-      summary: Edit one installment ("แก้เฉพาะงวดนี้")
-      operationId: updateDebtPlanInstallment
-      description: 'Its due date and / or money: principal + interest, or amount + one of them; amount alone keeps the interest and changes the principal. Marked edited.'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/RecurringInstallmentEdit' }
-      responses:
-        '200': { description: 'The plan.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringPlan' } } } }
-        '400': { $ref: '#/components/responses/ValidationError' }
-        '404': { $ref: '#/components/responses/NotFound' }
-  /debt-plans/{id}/installments/{seq}/skip:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/SeqPath' }
-    post:
-      tags: [Debts]
-      summary: Skip an installment ("ข้าม")
-      operationId: skipDebtPlanInstallment
-      description: 'Not paid now: it moves to the end of the plan (a new last installment a month after the last one, with its money; count + 1). The one skipped stays as skipped. 409 INVALID_TRANSITION when it is paid / skipped or the plan is closed.'
-      responses:
-        '200': { description: 'The plan.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringPlan' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: '409 INVALID_TRANSITION.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-  /debt-plans/{id}/installments/{seq}/mark:
-    parameters:
-      - { $ref: '#/components/parameters/IdPath' }
-      - { $ref: '#/components/parameters/SeqPath' }
-    post:
-      tags: [Debts]
-      summary: Tick an installment paid or clear the tick
-      operationId: markDebtPlanInstallment
-      description: 'A tick only: no money moves. personal_debt_id = the payment it stands for (optional).'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [paid]
-              properties:
-                paid: { type: boolean }
-                personal_debt_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
-      responses:
-        '200': { description: 'The plan.', content: { application/json: { schema: { $ref: '#/components/schemas/RecurringPlan' } } } }
-        '400': { $ref: '#/components/responses/ValidationError' }
         '404': { $ref: '#/components/responses/NotFound' }
   /recurring/occurrences/bulk:
     post:
@@ -6806,9 +6651,9 @@ components:
     TransactionWriteResult:
       type: object
       description: 'What a transaction write returns: the row(s) in their final state and the post-write balance of every wallet touched. A row that is a person-book entry''s transaction also returns that person''s new balance. `effects` (0.4.1-1 B2) lists everything the write changed, linked sides included.'
-      required: [rows, account_balances, person_balance, effects, debt_plan_id]
+      required: [rows, account_balances, person_balance, effects, installment_id]
       properties:
-        debt_plan_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: '0.4.3: the card plan a create with installment made (GET /debt-plans/{id}); null otherwise.' }
+        installment_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'The installment recurring a create with installment made (GET /recurring/{id}); null otherwise.' }
         rows:
           type: array
           minItems: 0
@@ -6860,13 +6705,13 @@ components:
       required: [type, amount, date]
       properties:
         installment:
-          description: '0.4.3 quick create "ผ่อน": an expense on a credit_card / pay_later wallet bought in installments. The purchase is on the card at full price; the same write makes a debt item (type debt, the wallet''s institution, a plan on the card: no opening row, no line; GET /recurring/{recurring_id}). 400 INSTALLMENT_NEEDS_INSTITUTION when the wallet has no institution (link one first), 400 PLAN_INVALID (details installment.*), 400 VALIDATION_ERROR on another type / wallet. Idempotent with the Idempotency-Key like every create.'
+          description: '0.4.3 quick create "ผ่อน": an expense on a credit_card / pay_later wallet bought in installments. The purchase is on the card at full price; the same write makes its installment recurring (an expense on the card with a plan, paid by the card''s bill; GET /recurring/{installment_id}). 400 PLAN_INVALID (details installment.*), 400 VALIDATION_ERROR on another type / wallet. Idempotent with the Idempotency-Key like every create.'
           oneOf:
             - type: object
               required: [count]
               properties:
                 count: { type: integer, minimum: 1, maximum: 600 }
-                interest_method: { type: string, enum: [none, flat, reducing, fixed, manual], description: 'Default none (0%).' }
+                interest_method: { type: string, enum: [none, flat, reducing, fixed], description: 'Default none (0%).' }
                 interest_rate: { type: [number, 'null'], minimum: 0 }
                 installment_amount: { type: [number, 'null'], exclusiveMinimum: 0 }
                 first_due: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }], description: 'Default: the card''s next statement day after the purchase (no statement day: a month later).' }
@@ -11512,7 +11357,6 @@ components:
       required: [kind]
       properties:
         recurring_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: '0.4.3: a payment of this debt item of the same counterparty.' }
-        mark_installments: { type: array, items: { type: integer, minimum: 1 }, description: '0.4.3, with recurring_id: the installments it ticks ("ทำเครื่องหมายว่าจ่ายงวดแล้ว"); [] = none; absent = the oldest open one.' }
         kind: { type: string, enum: [pay, receive], description: 'pay = I pay them back (entry direction paid, net +; its transaction an expense in DEBT_PAID); receive = they pay me back (direction received, net −; income in DEBT_RECEIVED).' }
         amount: { type: number, exclusiveMinimum: 0, description: 'Required, except with link_transaction_id (the transaction''s amount is used).' }
         date: { $ref: '#/components/schemas/Date', description: 'Default = today; with link_transaction_id the transaction''s date.' }
@@ -12001,7 +11845,7 @@ components:
     RecurringRuleInput:
       type: object
       description: |
-        A rule (POST / PUT /recurring/{id}/rules, an entry of RecurringInput.rules): a full replace. `type` and its target: category (expense / income), tags, goal (saving), and for debt `debt_plan_id` (its creditor and direction are the plan's; amount = its installments) or `counterparty` + `debt_direction`. source: exactly one of account_id / paid_by (a person paying for me: expense only, 400 RECURRING_SOURCE_INVALID otherwise); a debt rule may have neither (ledger-only rows). amount_mode: fixed | ask (expense / transfer / a person repayment; default ask when no amount is sent); amount: required when fixed; with ask an optional hint. schedule: required on a new rule. notify / auto_accept: null = the user's default; auto-accept never runs on an asked amount.
+        A rule (POST / PUT /recurring/{id}/rules, an entry of RecurringInput.rules): a full replace. `type` and its target: category (expense / income), tags, goal (saving), and for debt `counterparty` + `debt_direction`. `plan` makes it an installment (monthly, end = count): an expense on a card / PayLater wallet (its bill pays the rounds) or a debt repayment (each round books its principal + interest); amount = its first installment (fixed: the installment sent). source: exactly one of account_id / paid_by (a person paying for me: expense only, 400 RECURRING_SOURCE_INVALID otherwise); a debt rule may have neither (ledger-only rows). amount_mode: fixed | ask (expense / transfer / a person repayment; default ask when no amount is sent); amount: required when fixed; with ask an optional hint. schedule: required on a new rule. notify / auto_accept: null = the user's default; auto-accept never runs on an asked amount.
       required: [type]
       properties:
         id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'PUT /recurring/{id}: an existing rule to update; absent = a new rule.' }
@@ -12019,7 +11863,6 @@ components:
                 institution_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
             - type: 'null'
         debt_direction: { type: [string, 'null'], enum: [paid, received, null], description: 'The debt''s side: paid = they owe me, received = I owe them.' }
-        debt_plan_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'Type debt: the plan it pays (not a card plan, not a closed one).' }
         amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
         repays_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'Type expense: pay back the person of that person-paid rule of the same recurring (repay_paid_by); each round = its latest recorded round, capped at what is owed.' }
         amount_mode: { type: [string, 'null'], enum: [fixed, ask, null] }
@@ -12033,39 +11876,18 @@ components:
         schedule: { $ref: '#/components/schemas/RecurringScheduleInput' }
         notify: { type: [boolean, 'null'] }
         auto_accept: { type: [boolean, 'null'] }
-    DebtPlanInput:
+        plan: { oneOf: [{ $ref: '#/components/schemas/RecurringLinePlanInput' }, { type: 'null' }] }
+    RecurringLinePlanInput:
       type: object
-      required: [name, creditor, plan]
+      description: 'An installment''s plan (2026-12-04): the round count is the schedule''s end count, the first round its start date.'
+      required: [principal, interest_method]
       properties:
-        name: { type: string, minLength: 1, maxLength: 100 }
-        description: { type: [string, 'null'], maxLength: 200 }
-        note: { type: [string, 'null'], maxLength: 500 }
-        category_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'A purchase: the expense category.' }
-        direction: { type: [string, 'null'], enum: [received, paid, null], description: 'Default received (I owe).' }
-        origin: { type: [string, 'null'], enum: [purchase, cash, null], description: 'Default purchase.' }
-        creditor:
-          type: object
-          description: 'Exactly one of account_id (card / PayLater) / institution_id / contact_id / person_name.'
-          properties:
-            account_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
-            institution_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
-            contact_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
-            person_name: { type: [string, 'null'], maxLength: 100 }
-        plan: { $ref: '#/components/schemas/RecurringPlanInput' }
-    DebtPlanUpdate:
-      type: object
-      properties:
-        name: { type: [string, 'null'], maxLength: 100 }
-        description: { type: [string, 'null'], maxLength: 200 }
-        note: { type: [string, 'null'], maxLength: 500 }
-        category_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
-        plan: { oneOf: [{ $ref: '#/components/schemas/RecurringPlanInput' }, { type: 'null' }] }
-    DebtPlanPayInput:
-      type: object
-      properties:
-        seq: { type: [integer, 'null'], minimum: 1 }
-        account_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
-        date: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }] }
+        principal: { type: number, exclusiveMinimum: 0 }
+        interest_method: { type: string, enum: [none, flat, reducing, fixed] }
+        interest_rate: { type: [number, 'null'], minimum: 0, description: 'Annual %, flat / reducing.' }
+        origin: { type: [string, 'null'], enum: [purchase, cash, null], description: 'purchase (default): bought on credit; cash: a loan of money.' }
+        opening_account_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'On create, a loan: the opening debt row''s wallet (a cash loan''s money). Absent = ledger only.' }
+        opening_date: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }], description: 'The opening row''s date (default today).' }
     CardBill:
       type: object
       required: [cycle_start, cycle_end, due_date, spending, installments, total, paid, left]
@@ -12105,11 +11927,6 @@ components:
       required: [data]
       properties:
         data: { type: array, items: { $ref: '#/components/schemas/CardSummary' } }
-    DebtPlanList:
-      type: object
-      required: [data]
-      properties:
-        data: { type: array, items: { $ref: '#/components/schemas/RecurringPlan' } }
     RecurringPlanInput:
       type: object
       required: [principal, count, start_date, interest_method]
@@ -12117,21 +11934,9 @@ components:
         principal: { type: number, exclusiveMinimum: 0 }
         count: { type: integer, minimum: 1, maximum: 600 }
         start_date: { $ref: '#/components/schemas/Date', description: 'The first installment''s due date.' }
-        interest_method: { type: string, enum: [none, flat, reducing, fixed, manual] }
+        interest_method: { type: string, enum: [none, flat, reducing, fixed] }
         interest_rate: { type: [number, 'null'], minimum: 0, description: 'Annual %, flat / reducing.' }
         installment_amount: { type: [number, 'null'], exclusiveMinimum: 0, description: 'fixed: the lender''s installment.' }
-        installments:
-          type: array
-          description: 'manual: count rows, each {due_date?, amount | principal + interest}.'
-          items:
-            type: object
-            properties:
-              due_date: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }] }
-              amount: { type: [number, 'null'] }
-              principal: { type: [number, 'null'] }
-              interest: { type: [number, 'null'] }
-        opening_account_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'The opening debt row (written once, when the item first gets its plan, not on a card): its wallet transaction (the money lent / borrowed). Absent = a ledger-only row.' }
-        opening_date: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }], description: 'The opening row''s date (default today).' }
     RecurringInput:
       type: object
       description: 'Rules dropped 2026-12-01: the template fields (RecurringRuleInput) sit at the top next to name / description / note / icon_code / tracking_type; the old `rules: [one]` shape still reads. POST / PUT /recurring. PUT replaces the recurring''s own fields; `rules` when sent: with id = update, without = new, missing = deleted (≥ 1); absent = the rules stay. POST: the recurring with its rules in one call (1–20).'
@@ -12212,7 +12017,7 @@ components:
     RecurringRule:
       type: object
       description: 'One rule, page-ready. status done = ครบแล้ว (a rule with an end whose every round is recorded / skipped).'
-      required: [id, recurring_id, seq, type, category_id, category, tag_ids, tags, goal_id, goal, counterparty, debt_direction, debt_plan_id, amount, amount_mode, prefill_hint, action, repays_id, source, account, paid_by, to_account_id, to_account, debt_kind, schedule, end_text, notify, auto_accept, notify_on, auto_accept_on, status, pause_reason, next_date, next_amount, days_until, due_count, monthly_amount, yearly_cost, progress, chain, ending_soon, counts, current_occurrence, actions, created_at, updated_at]
+      required: [id, recurring_id, seq, type, category_id, category, tag_ids, tags, goal_id, goal, counterparty, debt_direction, amount, amount_mode, prefill_hint, action, repays_id, source, account, paid_by, to_account_id, to_account, debt_kind, schedule, end_text, notify, auto_accept, notify_on, auto_accept_on, status, pause_reason, next_date, next_amount, days_until, due_count, monthly_amount, yearly_cost, progress, chain, ending_soon, counts, current_occurrence, actions, created_at, updated_at]
       properties:
         id: { $ref: '#/components/schemas/Uuid' }
         recurring_id: { $ref: '#/components/schemas/Uuid' }
@@ -12226,7 +12031,6 @@ components:
         goal: { oneOf: [{ $ref: '#/components/schemas/SavingGoalRef' }, { type: 'null' }] }
         counterparty: { oneOf: [{ $ref: '#/components/schemas/RecurringCounterparty' }, { type: 'null' }] }
         debt_direction: { type: [string, 'null'], enum: [paid, received, null], description: 'The debt''s side: paid = they owe me.' }
-        debt_plan_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
         amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }], description: 'null = waits for its amount (amount_mode ask).' }
         amount_mode: { type: string, enum: [fixed, ask, schedule, follow], description: 'schedule = a plan''s installments; follow = the latest round of the rule it repays.' }
         prefill_hint: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }], description: 'An asked person repayment next to another rule of that person: the net balance, shown, not filled (spec §2.1). The only rule of the person: its rounds start with the net.' }
@@ -12299,17 +12103,9 @@ components:
       required: [data]
       properties:
         data: { type: array, items: { $ref: '#/components/schemas/RecurringInstallment' } }
-    RecurringInstallmentEdit:
-      type: object
-      properties:
-        due_date: { $ref: '#/components/schemas/Date' }
-        amount: { type: number, minimum: 0 }
-        principal: { type: number, minimum: 0 }
-        interest: { type: number, minimum: 0 }
-        recalc_rest: { type: boolean, description: 'The user said yes to "คำนวณงวดที่เหลือใหม่ไหม": the open installments after this one are rebuilt from the real remaining principal (reducing: interest on the balance again; flat / manual keep each one''s interest; fixed keeps the amount), overwriting them, hand-edited ones too. Never done without it.' }
     RecurringPlan:
       type: object
-      description: '0.4.3: a debt plan, page-ready: its numbers over the installments, its creditor, its purchase, the item that pays it.'
+      description: 'An installment recurring''s plan, page-ready (2026-12-04: debt plans merged into recurrings; id = recurring_id = the recurring): its numbers over the rounds, its creditor (a card plan: the card), its purchase, every round with its principal and interest.'
       required: [id, name, description, note, category_id, category, direction, origin, creditor, recurring_id, installments, created_at, principal, count, start_date, interest_method, interest_rate, installment_amount, purchase, closed, done, left_count, paid_principal, paid_total, left_principal, left_interest, left_total, last_date, next, due, chain]
       properties:
         principal: { $ref: '#/components/schemas/Money' }
@@ -12353,7 +12149,6 @@ components:
         last_date: { $ref: '#/components/schemas/Date', description: 'The last installment''s due date.' }
         next: { oneOf: [{ $ref: '#/components/schemas/RecurringInstallment' }, { type: 'null' }], description: 'The hero''s installment: the next upcoming one, else the oldest due one.' }
         due: { type: array, items: { $ref: '#/components/schemas/RecurringInstallment' }, description: 'Past their date, not ticked (the due box).' }
-        recurring_box: { $ref: '#/components/schemas/RecurringBox', description: 'Only GET /debt-plans/{id}?include=boxes: the recurrings that pay the plan and their due rounds (the plan page in one call).' }
         chain:
           type: array
           items:

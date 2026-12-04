@@ -99,9 +99,15 @@ func (s *Store) fillPreviews(ctx context.Context, q shared.Querier, userID uuid.
 // owed on it now minus the principal of its card installments not due yet (the plans show those).
 func (s *Store) cardDebts(ctx context.Context, q shared.Querier, userID, institutionID uuid.UUID) ([]CardDebt, error) {
 	rows, err := q.Query(ctx, `SELECT a.id, -(`+shared.EffectiveBalanceSQL("a.balance", "a.id", "$1")+`)::float8,
-			COALESCE((SELECT SUM(di.principal) FROM debt_installments di JOIN debt_plans g ON g.id = di.debt_plan_id
-			          WHERE g.account_id = a.id AND g.user_id = $1 AND di.paid_at IS NULL AND NOT di.skipped
-			            AND di.due_date > `+todayInUserTZ+`), 0)::float8
+			-- the card plans' rounds not due yet, their principal spread evenly (2026-12-04: plans are
+			-- installment recurrings; the recurring module works the exact split)
+			COALESCE((SELECT SUM(g.principal * GREATEST(0, g.end_count - LEAST(g.end_count,
+			              CASE WHEN g.start_date > `+todayInUserTZ+` THEN 0
+			                   ELSE (EXTRACT(YEAR FROM age(`+todayInUserTZ+`, g.start_date)) * 12
+			                         + EXTRACT(MONTH FROM age(`+todayInUserTZ+`, g.start_date)))::int + 1 END))
+			              / g.end_count)
+			          FROM recurrings g WHERE g.user_id = $1 AND g.type = 'expense' AND g.account_id = a.id
+			            AND g.principal IS NOT NULL AND g.status <> 'archived' AND g.end_count > 0), 0)::float8
 		FROM accounts a
 		WHERE a.institution_id = $2 AND a.type IN ('credit_card', 'pay_later') AND `+shared.ActiveMembershipPredicate("a.id", "$1")+`
 		ORDER BY a.sort_order, a.created_at`, userID, institutionID)

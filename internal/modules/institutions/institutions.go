@@ -375,7 +375,6 @@ func (s *Service) Delete(ctx context.Context, userID, id uuid.UUID) (*DeleteResu
 	if err := s.db.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM personal_debts WHERE counterparty_institution_id = $1)
 		OR EXISTS (SELECT 1 FROM recurrings WHERE institution_id = $1)
-		OR EXISTS (SELECT 1 FROM debt_plans WHERE institution_id = $1)
 		OR EXISTS (SELECT 1 FROM accounts WHERE institution_id = $1)`, id).Scan(&used); err != nil {
 		return nil, err
 	}

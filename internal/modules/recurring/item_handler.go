@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -361,7 +360,7 @@ func (h *Handler) SkipReadyItem(c *gin.Context) {
 	})
 }
 
-// ---- plan / installments ----
+// ---- plans ----
 
 func (h *Handler) PlanPreview(c *gin.Context) {
 	if _, ok := user(c); !ok {
@@ -374,162 +373,6 @@ func (h *Handler) PlanPreview(c *gin.Context) {
 	out, err := h.service.PlanPreview(in)
 	reply(c, http.StatusOK, out, err)
 }
-
-func (h *Handler) Installments(c *gin.Context) {
-	uid, id, ok := userAndID(c)
-	if !ok {
-		return
-	}
-	out, err := h.service.Installments(c.Request.Context(), uid, id, tz(c))
-	reply(c, http.StatusOK, out, err)
-}
-
-func installmentSeq(c *gin.Context) (uuid.UUID, uuid.UUID, int, bool) {
-	uid, id, ok := userAndID(c)
-	if !ok {
-		return uuid.Nil, uuid.Nil, 0, false
-	}
-	seq, err := strconv.Atoi(strings.TrimSpace(c.Param("seq")))
-	if err != nil || seq < 1 {
-		response.Validation(c, "Invalid seq", apierr.Field("seq", apierr.FieldInvalid))
-		return uuid.Nil, uuid.Nil, 0, false
-	}
-	return uid, id, seq, true
-}
-
-func (h *Handler) EditInstallment(c *gin.Context) {
-	uid, id, seq, ok := installmentSeq(c)
-	if !ok {
-		return
-	}
-	var in InstallmentEdit
-	if _, ok := bind(c, &in); !ok {
-		return
-	}
-	out, err := h.service.EditInstallment(c.Request.Context(), uid, id, seq, in, tz(c))
-	reply(c, http.StatusOK, out, err)
-}
-
-func (h *Handler) SkipInstallment(c *gin.Context) {
-	uid, id, seq, ok := installmentSeq(c)
-	if !ok {
-		return
-	}
-	out, err := h.service.SkipInstallment(c.Request.Context(), uid, id, seq, tz(c))
-	reply(c, http.StatusOK, out, err)
-}
-
-func (h *Handler) MarkInstallment(c *gin.Context) {
-	uid, id, seq, ok := installmentSeq(c)
-	if !ok {
-		return
-	}
-	var in MarkInstallmentRequest
-	if _, ok := bind(c, &in); !ok {
-		return
-	}
-	out, err := h.service.MarkInstallment(c.Request.Context(), uid, id, seq, in, tz(c))
-	reply(c, http.StatusOK, out, err)
-}
-
-func (h *Handler) ClosePlan(c *gin.Context) {
-	uid, id, ok := userAndID(c)
-	if !ok {
-		return
-	}
-	out, err := h.service.ClosePlan(c.Request.Context(), uid, id, tz(c))
-	reply(c, http.StatusOK, out, err)
-}
-
-// ---- debt plans (0.4.3: /debt-plans) ----
-
-func (h *Handler) CreateDebtPlan(c *gin.Context) {
-	uid, ok := user(c)
-	if !ok {
-		return
-	}
-	var in DebtPlanInput
-	if _, ok := bind(c, &in); !ok {
-		return
-	}
-	out, err := h.service.CreateDebtPlan(c.Request.Context(), uid, in, tz(c))
-	reply(c, http.StatusCreated, out, err)
-}
-
-func (h *Handler) ListDebtPlans(c *gin.Context) {
-	uid, ok := user(c)
-	if !ok {
-		return
-	}
-	var acc *uuid.UUID
-	if v := strings.TrimSpace(c.Query("account_id")); v != "" {
-		id, err := uuid.Parse(v)
-		if err != nil {
-			response.Validation(c, "Invalid account_id", apierr.Field("account_id", apierr.FieldInvalid))
-			return
-		}
-		acc = &id
-	}
-	out, err := h.service.ListDebtPlans(c.Request.Context(), uid, acc, tz(c))
-	reply(c, http.StatusOK, out, err)
-}
-
-func (h *Handler) GetDebtPlan(c *gin.Context) {
-	uid, id, ok := userAndID(c)
-	if !ok {
-		return
-	}
-	out, err := h.service.GetDebtPlan(c.Request.Context(), uid, id, tz(c))
-	if err == nil && wantsBoxes(c) {
-		out.RecurringBox, err = h.service.Box(c.Request.Context(), uid, RuleFilter{DebtPlanID: &id}, tz(c))
-	}
-	reply(c, http.StatusOK, out, err)
-}
-
-// wantsBoxes — ?include=boxes: the page's recurring box rides in the answer (one call per page).
-func wantsBoxes(c *gin.Context) bool {
-	return strings.Contains(","+c.Query("include")+",", ",boxes,")
-}
-
-func (h *Handler) UpdateDebtPlan(c *gin.Context) {
-	uid, id, ok := userAndID(c)
-	if !ok {
-		return
-	}
-	var in DebtPlanUpdate
-	if _, ok := bind(c, &in); !ok {
-		return
-	}
-	out, err := h.service.UpdateDebtPlan(c.Request.Context(), uid, id, in, tz(c))
-	reply(c, http.StatusOK, out, err)
-}
-
-func (h *Handler) DeleteDebtPlan(c *gin.Context) {
-	uid, id, ok := userAndID(c)
-	if !ok {
-		return
-	}
-	if err := h.service.DeleteDebtPlan(c.Request.Context(), uid, id); err != nil {
-		mapError(c, err)
-		return
-	}
-	c.Status(http.StatusNoContent)
-}
-
-func (h *Handler) PayInstallment(c *gin.Context) {
-	uid, id, ok := userAndID(c)
-	if !ok {
-		return
-	}
-	var in PayInstallmentRequest
-	if _, ok := bind(c, &in); !ok {
-		return
-	}
-	out, err := h.service.PayInstallment(c.Request.Context(), uid, id, in, tz(c))
-	reply(c, http.StatusOK, out, err)
-}
-
-// ---- card summaries (0.4.3) ----
 
 func (h *Handler) CardSummaries(c *gin.Context) {
 	uid, ok := user(c)

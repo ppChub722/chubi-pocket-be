@@ -24,32 +24,24 @@ func TestInstitutionCounterparty(t *testing.T) {
 	}
 	f.code("GET", "/api/v1/personal-debts/people/"+url.PathEscape("i:"+uuid.NewString()), nil, http.StatusNotFound, "NOT_FOUND")
 
-	// a recurring item with a plan of this institution
-	item, plan := uuid.New(), uuid.New()
-	f.exec(`INSERT INTO debt_plans (id, user_id, name, direction, institution_id, principal, count, start_date, interest_method)
-		VALUES ($1, $2, 'ผ่อนรถ', 'received', $3, 30000, 3, CURRENT_DATE, 'none')`, plan, f.me, inst)
-	f.exec(`INSERT INTO recurrings (id, name, user_id, type, kind, amount, freq, interval_n, start_date, status,
-		person_name, debt_kind, debt_direction, debt_plan_id, institution_id)
-		VALUES ($1, 'ผ่อนรถ', $2, 'debt', 'debt', 10000, 'monthly', 1, CURRENT_DATE, 'active', 'ผ่อนรถ', 'repayment', 'paid', $3, $4)`,
-		item, f.me, plan, inst)
-	for i := 1; i <= 3; i++ {
-		f.exec(`INSERT INTO debt_installments (user_id, debt_plan_id, seq, due_date, amount, principal, interest)
-			VALUES ($1, $2, $3, CURRENT_DATE + ($3 - 1) * 30, 10000, 10000, 0)`, f.me, plan, i)
-	}
+	// an installment recurring (a plan) of this institution
+	item := uuid.New()
+	f.exec(`INSERT INTO recurrings (id, name, user_id, type, kind, amount, freq, interval_n, start_date, end_kind, end_count, status,
+		person_name, debt_kind, debt_direction, institution_id, principal, interest_method)
+		VALUES ($1, 'ผ่อนรถ', $2, 'debt', 'installment', 10000, 'monthly', 1, CURRENT_DATE, 'count', 3, 'active',
+		        'ผ่อนรถ', 'repayment', 'paid', $3, 30000, 'none')`, item, f.me, inst)
 	debt := f.call("POST", page+"/entries", map[string]any{"direction": "received", "amount": 30000, "recurring_id": item,
 		"due_date": f.today()}, "createDebtEntry", http.StatusCreated)
 	if obj(debt, "entry")["key"] != key || obj(debt, "entry", "recurring")["id"] != item.String() || num(debt, "person_balance", "net") != -30000 {
 		t.Fatalf("institution debt = %v", debt)
 	}
-	// a repayment of the item ticks the oldest open installment
+	// a repayment of the item carries its tag (the plan's round count)
 	rep := f.call("POST", page+"/repayments", map[string]any{"kind": "pay", "amount": 10000, "recurring_id": item},
 		"createDebtRepayment", http.StatusCreated)
-	var seq *int
-	_ = f.pool.QueryRow(f.ctx, `SELECT seq FROM debt_installments WHERE personal_debt_id = $1`, obj(rep, "entry")["id"]).Scan(&seq)
-	if seq == nil || *seq != 1 || num(rep, "person_balance", "net") != -20000 {
-		t.Errorf("repayment ticked %v, net %v", seq, num(rep, "person_balance", "net"))
+	if num(rep, "person_balance", "net") != -20000 {
+		t.Errorf("repayment net %v", num(rep, "person_balance", "net"))
 	}
-	if r := obj(rep, "entry", "recurring"); r["installment_seq"] != 1.0 || r["installment_count"] != 3.0 {
+	if r := obj(rep, "entry", "recurring"); r["installment_count"] != 3.0 {
 		t.Errorf("repayment tag = %v", r)
 	}
 	// an item of another counterparty is refused
@@ -77,13 +69,10 @@ func TestInstitutionCounterparty(t *testing.T) {
 
 	// a card of the institution: what is owed minus the installments not billed yet
 	f.exec(`UPDATE accounts SET type = 'credit_card', credit_limit = 50000, balance = -12000, institution_id = $2 WHERE id = $1`, f.wallet, inst)
-	card := uuid.New()
-	f.exec(`INSERT INTO debt_plans (id, user_id, name, direction, account_id, principal, count, start_date, interest_method)
-		VALUES ($1, $2, 'ผ่อนทีวี', 'received', $3, 9000, 3, CURRENT_DATE, 'none')`, card, f.me, f.wallet)
-	for i := 1; i <= 3; i++ {
-		f.exec(`INSERT INTO debt_installments (user_id, debt_plan_id, seq, due_date, amount, principal, interest)
-			VALUES ($1, $2, $3, CURRENT_DATE + ($3 - 1) * 30, 3000, 3000, 0)`, f.me, card, i)
-	}
+	f.exec(`INSERT INTO recurrings (id, name, user_id, type, kind, amount, freq, interval_n, start_date, end_kind, end_count, status,
+		account_id, principal, interest_method)
+		VALUES ($1, 'ผ่อนทีวี', $2, 'expense', 'installment', 3000, 'monthly', 1, CURRENT_DATE, 'count', 3, 'active',
+		        $3, 9000, 'none')`, uuid.New(), f.me, f.wallet)
 	p = f.call("GET", page, nil, "getDebtPerson", http.StatusOK)
 	cds, _ := p["card_debts"].([]any)
 	if len(cds) != 1 || num(cds[0].(map[string]any), "amount") != 12000-6000 || num(p, "net") != -20000 {

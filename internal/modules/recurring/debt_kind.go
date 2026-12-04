@@ -36,14 +36,8 @@ func (s *Service) recordDebtTx(ctx context.Context, tx pgx.Tx, r *Rule, row *ite
 	if row.filled() {
 		return nil, nil, ErrAlreadyRecorded
 	}
-	if r.isRepayment() && r.RepaysRuleID == nil { // a plan item's round pays the plan's installment
-		plan, err := planOfReminder(ctx, tx, r)
-		if err != nil {
-			return nil, nil, err
-		}
-		if plan != nil {
-			return s.recordPlanRoundTx(ctx, tx, r, row, plan, date, auto, withTx, lang)
-		}
+	if r.isRepayment() && r.isPlan() { // a loan round: its installment (principal + interest)
+		return s.recordPlanRoundTx(ctx, tx, r, row, date, auto, withTx, lang)
 	}
 	d := row.Draft
 	amount := 0.0
@@ -207,8 +201,8 @@ func owedAgainSQL() string { return fmt.Sprintf(noBalanceOwedSQL, shared.DebtLed
 // (no_balance). Something owed → the count restarts and one occurrence waits at a time (older
 // due ones are skipped: missed rounds are dropped, Q-K3).
 func (s *Service) repaymentRoundsTx(ctx context.Context, tx pgx.Tx, r *Rule, today time.Time) error {
-	if !r.isRepayment() || r.Status != "active" || r.RepaysRuleID != nil { // a payback waits for its round to be paid
-		return nil
+	if !r.isRepayment() || r.Status != "active" || r.RepaysRuleID != nil || r.isPlan() { // a payback waits for its round to be
+		return nil // paid; a plan's rounds are all owed (none is dropped)
 	}
 	due, err := s.dueOccs(ctx, tx, r, today)
 	if err != nil || len(due) == 0 {
@@ -415,17 +409,9 @@ const zeroRoundsLimit = 3
 // PauseNoBalance — a จ่ายหนี้ setting whose person owed nothing for zeroRoundsLimit rounds.
 const PauseNoBalance = "no_balance"
 
-// planOfReminder — the plan the reminder's item pays (nil = none).
-func planOfReminder(ctx context.Context, q rowQuerier, r *Rule) (*planRecord, error) {
-	if r.DebtPlanID == nil {
-		return nil, nil
-	}
-	return getPlan(ctx, q, r.UserID, *r.DebtPlanID, true)
-}
-
-// recordPlanRoundTx — a round of a plan item: the plan's installment (the one confirm ticks, else the
-// oldest open one) paid from the round's wallet: the repayment (principal) + its ดอกเบี้ย.
-func (s *Service) recordPlanRoundTx(ctx context.Context, tx pgx.Tx, r *Rule, row *itemRow, p *planRecord, date *time.Time,
+// recordPlanRoundTx — a loan round paid from the round's wallet: its installment's repayment
+// (principal) + its ดอกเบี้ย, the amount typed on the round when it was edited.
+func (s *Service) recordPlanRoundTx(ctx context.Context, tx pgx.Tx, r *Rule, row *itemRow, date *time.Time,
 	auto, withTx bool, lang string) ([]uuid.UUID, any, error) {
 	slot := row.Date
 	if row.Slot != nil {
@@ -439,15 +425,15 @@ func (s *Service) recordPlanRoundTx(ctx context.Context, tx pgx.Tx, r *Rule, row
 	if desc == nil || *desc == "" {
 		desc = ptr(occName(r, slot, seqPtr(seqIndex(r), slot), lang))
 	}
-	seq := 0
-	if m := marksOf(ctx); len(m) > 0 {
-		seq = m[0]
-	}
 	var acc *uuid.UUID
 	if withTx {
 		acc = row.Draft.AccountID
 	}
-	pay, err := s.payPlanRoundTx(ctx, tx, p, seq, acc, when, desc, &r.RecurringID)
+	var typed *float64
+	if row.Edited {
+		typed = row.Draft.Amount
+	}
+	pay, err := s.payPlanRoundTx(ctx, tx, r, slot, typed, acc, when, desc, when)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -591,7 +577,7 @@ func loadDebtPeople(ctx context.Context, q shared.Querier, userID uuid.UUID, rul
 	rows.Close()
 	crows, err := q.Query(ctx, `SELECT k, COUNT(*)::int FROM (SELECT CASE WHEN contact_id IS NOT NULL THEN 'c:' || contact_id::text
 			ELSE 'n:' || LOWER(TRIM(person_name)) END AS k
-		FROM recurrings WHERE user_id = $1 AND type = 'debt' AND institution_id IS NULL AND debt_plan_id IS NULL
+		FROM recurrings WHERE user_id = $1 AND type = 'debt' AND institution_id IS NULL AND principal IS NULL
 			AND status <> 'archived') x WHERE k = ANY($2) GROUP BY k`, userID, keys)
 	if err != nil {
 		return out, fmt.Errorf("debt rules: %w", err)

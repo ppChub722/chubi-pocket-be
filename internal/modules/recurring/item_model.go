@@ -17,7 +17,7 @@ type PersonInput struct {
 	PersonName *string    `json:"person_name"`
 }
 
-// CounterpartyInput — the debt a debt rule books (without debt_plan_id): exactly one of a contact /
+// CounterpartyInput — the debt a debt rule books: exactly one of a contact /
 // typed name / institution.
 type CounterpartyInput struct {
 	ContactID     *uuid.UUID `json:"contact_id"`
@@ -43,14 +43,13 @@ type Schedule struct {
 type LineInput struct {
 	ID *uuid.UUID `json:"id"`
 	// Type — expense | income | transfer | saving | debt; with its category (expense / income), tags,
-	// goal (saving) and debt target (debt: debt_plan_id, else counterparty + debt_direction).
+	// goal (saving) and debt target (debt: counterparty + debt_direction).
 	Type          *string            `json:"type"`
 	CategoryID    *uuid.UUID         `json:"category_id"`
 	TagIDs        []uuid.UUID        `json:"tag_ids"`
 	GoalID        *uuid.UUID         `json:"goal_id"`
 	Counterparty  *CounterpartyInput `json:"counterparty"`
 	DebtDirection *string            `json:"debt_direction"`
-	DebtPlanID    *uuid.UUID         `json:"debt_plan_id"`
 	Amount        *float64           `json:"amount"`
 	AmountMode    *string            `json:"amount_mode"` // fixed | ask (default: ask when no amount is sent)
 	// RepaysRuleID — type expense: this rule pays back the person of that person-paid rule of the
@@ -63,29 +62,9 @@ type LineInput struct {
 	// Notify / AutoAccept — null = the user's default.
 	Notify     *bool `json:"notify"`
 	AutoAccept *bool `json:"auto_accept"`
-}
-
-type PlanInput struct {
-	Principal         float64  `json:"principal"`
-	Count             int      `json:"count"`
-	StartDate         string   `json:"start_date"`
-	InterestMethod    string   `json:"interest_method"`
-	InterestRate      *float64 `json:"interest_rate"`
-	InstallmentAmount *float64 `json:"installment_amount"`
-	// Installments — interest_method manual: every installment as typed (count rows).
-	Installments []InstallmentInput `json:"installments"`
-	// OpeningAccountID / OpeningDate — a cash loan's opening debt row: its wallet transaction (the
-	// money lent / borrowed; absent = ledger only) and date (default today; a purchase's expense
-	// takes it too).
-	OpeningAccountID *uuid.UUID `json:"opening_account_id"`
-	OpeningDate      *string    `json:"opening_date"`
-}
-
-type InstallmentInput struct {
-	DueDate   *string  `json:"due_date"`
-	Amount    *float64 `json:"amount"`
-	Principal *float64 `json:"principal"`
-	Interest  *float64 `json:"interest"`
+	// Plan — an installment (2026-12-04): monthly, end = count; a card plan is an expense on the card,
+	// a loan a debt repayment to its institution / person.
+	Plan *LinePlanInput `json:"plan"`
 }
 
 type RecurringInput struct {
@@ -152,7 +131,6 @@ type Line struct {
 	Goal          *shared.SavingGoalRef `json:"goal"`
 	Counterparty  *Counterparty         `json:"counterparty"`
 	DebtDirection *string               `json:"debt_direction"` // the debt's side: paid = they owe me
-	DebtPlanID    *uuid.UUID            `json:"debt_plan_id"`
 	Amount        *float64              `json:"amount"`
 	// AmountMode — fixed | ask | schedule (a plan's installments) | follow (the latest round of the
 	// rule it repays).
@@ -223,7 +201,7 @@ type ItemActions struct {
 	AddLine bool `json:"add_rule"`
 }
 
-// PlanView — a debt plan, page-ready (GET /debt-plans/{id}; a debt item's plan).
+// PlanView — an installment recurring's plan, page-ready (the recurring page, a card's and the debts page's plans).
 type PlanView struct {
 	ID                uuid.UUID           `json:"id"`
 	Name              string              `json:"name"`
@@ -256,8 +234,6 @@ type PlanView struct {
 	Chain             []InstallmentStatus `json:"chain"`
 	Installments      []Installment       `json:"installments"`
 	CreatedAt         time.Time           `json:"created_at"`
-	// GET /debt-plans/:id?include=boxes (the plan page's one call): its recurrings + their due rounds.
-	RecurringBox *Box `json:"recurring_box,omitempty"`
 }
 
 // PlanPurchase — the expense a card installment was made from (quick create ผ่อน).
@@ -298,7 +274,7 @@ type ItemPage struct {
 	// Touches — what its rules touch on other pages (goal / person / institution / plan / card);
 	// empty = self-made (ตั้งเอง).
 	Touches         []Touch                `json:"touches"`
-	Plan            *PlanView              `json:"plan"` // the plan of its first plan rule
+	Plan            *PlanView              `json:"plan"` // an installment's plan
 	Lines           []Line                 `json:"-"` // its one template: flattened into the JSON (MarshalJSON)
 	Stats           ItemStats              `json:"stats"`
 	DueCount        int                    `json:"due_count"`

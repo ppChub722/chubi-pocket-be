@@ -119,18 +119,28 @@ func TestRecurringPaidByLine(t *testing.T) {
 	}
 }
 
-// A debt plan (a cash loan to a person): the opening row counts at once; a debt rule pays it (each
-// round = the oldest open installment); edit / recalc / mark / pay with interest / close.
-func TestDebtPlan(t *testing.T) {
+// planRule — an installment line: monthly on start's day, count rounds, with a plan.
+func (f *recFix) planRule(line map[string]any, start string, count int, plan map[string]any) map[string]any {
+	day := f.today.Day()
+	if d, err := parseDate(start); err == nil {
+		day = d.Day()
+	}
+	line["schedule"] = f.monthly(day, start, map[string]any{"kind": "count", "count": count})
+	line["plan"] = plan
+	return line
+}
+
+// The plan preview: the installments of a plan, nothing saved.
+func TestPlanPreview(t *testing.T) {
 	f := newRecFix(t)
 	var prev InstallmentList
-	f.do("POST", "/debt-plans/preview", "previewDebtPlan", map[string]any{"principal": 10000, "count": 3,
+	f.do("POST", "/recurring/plan-preview", "previewRecurringPlan", map[string]any{"principal": 10000, "count": 3,
 		"start_date": f.day(0), "interest_method": "none"}, 200, &prev)
 	if len(prev.Data) != 3 || prev.Data[0].Principal != 3333.33 || prev.Data[2].Principal != 3333.34 {
 		t.Fatalf("preview = %+v", prev.Data)
 	}
 	var red InstallmentList
-	f.do("POST", "/debt-plans/preview", "previewDebtPlan", map[string]any{"principal": 12000, "count": 12,
+	f.do("POST", "/recurring/plan-preview", "previewRecurringPlan", map[string]any{"principal": 12000, "count": 12,
 		"start_date": f.day(0), "interest_method": "reducing", "interest_rate": 12}, 200, &red)
 	sum := 0.0
 	for _, x := range red.Data {
@@ -139,155 +149,141 @@ func TestDebtPlan(t *testing.T) {
 	if len(red.Data) != 12 || red.Data[0].Interest != 120 || round2(sum) != 12000 || red.Data[11].Interest >= red.Data[0].Interest {
 		t.Errorf("reducing = %+v (principal %v)", red.Data, sum)
 	}
-	if raw := f.do("POST", "/debt-plans/preview", "previewDebtPlan", map[string]any{"principal": 1, "count": 0,
+	if raw := f.do("POST", "/recurring/plan-preview", "previewRecurringPlan", map[string]any{"principal": 1, "count": 0,
 		"start_date": f.day(0), "interest_method": "none"}, 400, nil); !contains(raw, "PLAN_INVALID") {
 		t.Errorf("bad plan: %s", raw)
 	}
-
-	f.seedCategories()
-	before := f.balance()
-	var pl PlanView
-	f.do("POST", "/debt-plans", "createDebtPlan", map[string]any{"name": "ให้ยืม", "direction": "paid", "origin": "cash",
-		"creditor": map[string]any{"person_name": "บอย"},
-		"plan":     map[string]any{"principal": 10000, "count": 5, "start_date": f.day(-40), "interest_method": "none", "opening_account_id": f.wallet}},
-		http.StatusCreated, &pl)
-	if pl.Count != 5 || pl.Done != 0 || len(pl.Due) != 2 || pl.LeftTotal != 10000 || pl.Creditor.Kind != "person" || pl.Origin != "cash" {
-		t.Fatalf("plan = %+v", pl)
-	}
-	if f.balance() != before-10000 {
-		t.Errorf("the opening row's wallet tx: balance %v → %v", before, f.balance())
-	}
-	// the rule that pays it; a round pays (here: collects) the oldest open installment
-	rule := map[string]any{"type": "debt", "debt_plan_id": pl.ID, "source": map[string]any{"account_id": f.wallet},
-		"schedule": f.monthly(f.today.Day(), f.day(0), map[string]any{"kind": "count", "count": 5})}
-	var p ItemPage
-	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ให้ยืม", "rules": []any{rule}}, http.StatusCreated, &p)
-	ln := p.Lines[0]
-	if p.Plan == nil || p.Plan.ID != pl.ID || ln.Counterparty == nil || ln.Counterparty.Net != 10000 || ln.Action != ActionCollect ||
-		ln.AmountMode != "schedule" || len(p.Touches) != 1 || p.Touches[0].Kind != "plan" {
-		t.Fatalf("plan recurring = %+v plan %+v rule %+v", p, p.Plan, ln)
-	}
-	var res ItemWriteResult
-	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
-		map[string]any{}, 200, &res)
-	f.do("GET", "/recurring/"+p.ID.String(), "getRecurring", nil, 200, &p)
-	if p.Plan.Done != 1 || p.Plan.Chain[0].Status != "paid" || p.Lines[0].Counterparty.Net != 8000 {
-		t.Errorf("after a payment: plan %+v net %v", p.Plan.Chain, p.Lines[0].Counterparty.Net)
-	}
-	// mark / unmark by hand, edit one
-	id := pl.ID.String()
-	f.do("POST", "/debt-plans/"+id+"/installments/2/mark", "markDebtPlanInstallment", map[string]any{"paid": true}, 200, &pl)
-	f.do("POST", "/debt-plans/"+id+"/installments/2/mark", "markDebtPlanInstallment", map[string]any{"paid": false}, 200, &pl)
-	f.do("PUT", "/debt-plans/"+id+"/installments/3", "updateDebtPlanInstallment", map[string]any{"amount": 2500, "interest": 500}, 200, &pl)
-	var inst InstallmentList
-	f.do("GET", "/debt-plans/"+id+"/installments", "listDebtPlanInstallments", nil, 200, &inst)
-	if inst.Data[1].Status == "paid" || inst.Data[2].Principal != 2000 || inst.Data[2].Interest != 500 || !inst.Data[2].Edited ||
-		inst.Data[3].Principal != 2000 {
-		t.Errorf("installments (no recalc unless asked) = %+v", inst.Data)
-	}
-	// recalc_rest: the user said yes — the rest is rebuilt from the real remaining principal
-	f.do("PUT", "/debt-plans/"+id+"/installments/3", "updateDebtPlanInstallment", map[string]any{"principal": 3000, "interest": 0,
-		"recalc_rest": true}, 200, &pl)
-	f.do("GET", "/debt-plans/"+id+"/installments", "listDebtPlanInstallments", nil, 200, &inst)
-	if inst.Data[3].Principal != 1500 || inst.Data[4].Principal != 1500 || inst.Data[3].Edited {
-		t.Errorf("recalc (10000 − 2000 − 2000 − 3000 over 2) = %+v", inst.Data)
-	}
-	f.do("POST", "/debt-plans/"+id+"/installments/9/mark", "markDebtPlanInstallment", map[string]any{"paid": true}, 404, nil)
-	// ข้าม: installment 4 moves to the end (6th), the plan still adds up
-	f.do("POST", "/debt-plans/"+id+"/installments/4/skip", "skipDebtPlanInstallment", nil, 200, &pl)
-	if pl.Count != 6 || pl.Chain[3].Status != "skipped" || len(pl.Installments) != 6 || pl.Installments[5].Principal != 1500 {
-		t.Errorf("after skip: count %d chain %+v", pl.Count, pl.Chain)
-	}
-	f.do("POST", "/debt-plans/"+id+"/installments/4/skip", "skipDebtPlanInstallment", nil, 409, nil)
-	// pay installment 3 from the debts page: principal 3000 back
-	before = f.balance()
-	f.do("POST", "/debt-plans/"+id+"/pay", "payDebtPlanInstallment", map[string]any{"seq": 3, "account_id": f.wallet}, 200, &pl)
-	if pl.Done != 2 || pl.Chain[2].Status != "paid" || f.balance() != before+3000 {
-		t.Errorf("after pay: done %d chain %+v balance %v → %v", pl.Done, pl.Chain, before, f.balance())
-	}
-	// closing the plan stops its rule
-	f.do("POST", "/debt-plans/"+id+"/close", "closeDebtPlan", nil, 200, &pl)
-	if !pl.Closed || pl.LeftCount != 0 || pl.Done != 2 {
-		t.Errorf("closed plan = %+v", pl)
-	}
-	f.do("GET", "/recurring/"+p.ID.String(), "getRecurring", nil, 200, &p)
-	if p.Lines[0].Status != "archived" || p.Status != "archived" {
-		t.Errorf("after close: rule %s recurring %s", p.Lines[0].Status, p.Status)
-	}
-	f.do("POST", "/debt-plans/"+id+"/close", "closeDebtPlan", nil, 409, nil)
-	var list PlanList
-	f.do("GET", "/debt-plans", "listDebtPlans", nil, 200, &list)
-	if len(list.Data) != 1 || list.Data[0].RecurringID == nil {
-		t.Errorf("list = %+v", list.Data)
-	}
-	f.do("DELETE", "/debt-plans/"+id, "deleteDebtPlan", nil, http.StatusNoContent, nil)
-	f.do("GET", "/recurring/"+p.ID.String(), "getRecurring", nil, 404, nil) // left with no rule, it went too
 }
 
-// A purchase on credit from an institution, with interest: the full price is my expense today, a
-// ledger-only debt row; paying an installment books the principal back + ดอกเบี้ย as my expense.
-func TestDebtPlanPurchase(t *testing.T) {
+// A loan plan (2026-12-04: a plan on a recurring): a cash loan to a person — the opening row counts at
+// once; each round collects its installment; a skipped round moves to the end; archiving closes it.
+func TestLoanPlan(t *testing.T) {
+	f := newRecFix(t)
+	f.seedCategories()
+	before := f.balance()
+	start := f.today.AddDate(0, -1, 0)
+	if start.Day() != f.today.Day() {
+		t.Skip("month-end day clamps: the rounds would not line up with today")
+	}
+	rule := f.planRule(map[string]any{"type": "debt", "debt_kind": "repayment", "debt_direction": "paid",
+		"counterparty": map[string]any{"person_name": "บอย"}, "source": map[string]any{"account_id": f.wallet}},
+		start.Format(dateLayout), 5, map[string]any{"principal": 10000, "interest_method": "none", "origin": "cash",
+			"opening_account_id": f.wallet})
+	var p ItemPage
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ให้ยืม", "rules": []any{rule}}, http.StatusCreated, &p)
+	pl, ln := p.Plan, p.Lines[0]
+	if pl == nil || pl.Count != 5 || pl.Done != 0 || len(pl.Due) != 2 || pl.LeftTotal != 10000 || pl.Creditor.Kind != "person" ||
+		pl.Origin != "cash" || pl.Direction != "paid" || ln.AmountMode != "schedule" || ln.Action != ActionCollect {
+		t.Fatalf("plan = %+v line %+v", pl, ln)
+	}
+	if f.balance() != before-10000 || ln.Counterparty == nil || ln.Counterparty.Net != 10000 {
+		t.Errorf("the opening row: balance %v → %v, net %+v", before, f.balance(), ln.Counterparty)
+	}
+	// a round collects its installment (principal 2000 back)
+	before = f.balance()
+	var res ItemWriteResult
+	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+start.Format(dateLayout)+"/confirm", "confirmRecurringOccurrence",
+		map[string]any{}, 200, &res)
+	f.do("GET", "/recurring/"+p.ID.String(), "getRecurring", nil, 200, &p)
+	if p.Plan.Done != 1 || p.Plan.Chain[0].Status != "paid" || p.Lines[0].Counterparty.Net != 8000 || f.balance() != before+2000 {
+		t.Errorf("after a round: chain %+v net %v balance %v → %v", p.Plan.Chain, p.Lines[0].Counterparty.Net, before, f.balance())
+	}
+	// ข้าม: round 2 moves to the end (a 6th round), the plan still adds up to its principal
+	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/skip", "skipRecurringOccurrence", nil, 200, nil)
+	f.do("GET", "/recurring/"+p.ID.String(), "getRecurring", nil, 200, &p)
+	left := 0.0
+	for _, x := range p.Plan.Installments {
+		if x.Status != "skipped" {
+			left += x.Principal
+		}
+	}
+	if len(p.Plan.Installments) != 6 || p.Plan.Chain[1].Status != "skipped" || p.Plan.Count != 5 || round2(left) != 10000 {
+		t.Errorf("after skip: %+v", p.Plan.Installments)
+	}
+	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/restore", "restoreRecurringOccurrence", nil, 200, nil)
+	f.do("GET", "/recurring/"+p.ID.String(), "getRecurring", nil, 200, &p)
+	if len(p.Plan.Installments) != 5 {
+		t.Errorf("after restore: %d rounds", len(p.Plan.Installments))
+	}
+	// ปิดก่อนกำหนด = archive: nothing is left to pay
+	f.do("POST", "/recurring/"+p.ID.String()+"/archive", "archiveRecurring", nil, 200, &p)
+	if !p.Plan.Closed || p.Plan.LeftCount != 0 || p.Plan.Done != 1 {
+		t.Errorf("closed plan = %+v", p.Plan)
+	}
+	// the debts page lists it
+	var ov DebtsOverview
+	f.do("GET", "/debts/overview", "getDebtsOverview", nil, 200, &ov)
+	if len(ov.Plans) != 1 || ov.Plans[0].ID != p.ID || ov.Plans[0].RecurringID == nil {
+		t.Errorf("overview plans = %+v", ov.Plans)
+	}
+}
+
+// A purchase on credit from an institution, with interest: the full price is my expense today (a
+// ledger-only debt row); a round books the principal back + ดอกเบี้ย as my expense.
+func TestLoanPlanInterest(t *testing.T) {
 	f := newRecFix(t)
 	f.seedCategories()
 	inst := uuid.New()
 	f.exec(`INSERT INTO institutions (id, user_id, name, kind) VALUES ($1, $2, 'Toyota Leasing', 'finance')`, inst, f.me)
 	before := f.balance()
-	var pl PlanView
-	f.do("POST", "/debt-plans", "createDebtPlan", map[string]any{"name": "ผ่อนรถ", "category_id": f.food,
-		"creditor": map[string]any{"institution_id": inst},
-		"plan":     map[string]any{"principal": 12000, "count": 12, "start_date": f.day(0), "interest_method": "flat", "interest_rate": 10}},
-		http.StatusCreated, &pl)
-	if pl.Direction != "received" || pl.Origin != "purchase" || pl.Purchase == nil || pl.Purchase.Amount != 12000 || pl.Creditor.Kind != "institution" {
+	rule := f.planRule(map[string]any{"type": "debt", "debt_kind": "repayment", "debt_direction": "received", "category_id": f.food,
+		"counterparty": map[string]any{"institution_id": inst}, "source": map[string]any{"account_id": f.wallet}},
+		f.day(0), 12, map[string]any{"principal": 12000, "interest_method": "flat", "interest_rate": 10})
+	var p ItemPage
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ผ่อนรถ", "rules": []any{rule}}, http.StatusCreated, &p)
+	pl := p.Plan
+	if pl == nil || pl.Direction != "received" || pl.Origin != "purchase" || pl.Purchase == nil || pl.Purchase.Amount != 12000 ||
+		pl.Creditor.Kind != "institution" || pl.Installments[0].Amount != 1100 || pl.Installments[0].Interest != 100 {
 		t.Fatalf("plan = %+v", pl)
 	}
 	if f.balance() != before {
 		t.Errorf("a purchase on credit moved my wallet: %v → %v", before, f.balance())
 	}
-	f.do("POST", "/debt-plans/"+pl.ID.String()+"/pay", "payDebtPlanInstallment", map[string]any{"account_id": f.wallet}, 200, &pl)
+	var res ItemWriteResult
+	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
+		map[string]any{}, 200, &res)
 	var interest float64
 	_ = f.pool.QueryRow(f.ctx, `SELECT COALESCE(SUM(t.amount), 0)::float8 FROM transactions t JOIN categories c ON c.id = t.category_id
 		WHERE t.user_id = $1 AND c.system_kind = 'INTEREST_PAID'`, f.me).Scan(&interest)
-	if pl.Done != 1 || interest != 100 || f.balance() != before-1100 {
-		t.Errorf("after pay: done %d interest %v balance %v → %v", pl.Done, interest, before, f.balance())
+	f.do("GET", "/recurring/"+p.ID.String(), "getRecurring", nil, 200, &p)
+	if p.Plan.Done != 1 || interest != 100 || f.balance() != before-1100 || p.Plan.LeftPrincipal != 11000 {
+		t.Errorf("after a round: done %d interest %v balance %v → %v left %v", p.Plan.Done, interest, before, f.balance(), p.Plan.LeftPrincipal)
 	}
-	// recalc on flat keeps each round's interest, spreads the principal left
-	f.do("PUT", "/debt-plans/"+pl.ID.String()+"/installments/2", "updateDebtPlanInstallment", map[string]any{"principal": 2000,
-		"interest": 100, "recalc_rest": true}, 200, &pl)
-	var inst2 InstallmentList
-	f.do("GET", "/debt-plans/"+pl.ID.String()+"/installments", "listDebtPlanInstallments", nil, 200, &inst2)
-	if inst2.Data[2].Principal != 900 || inst2.Data[2].Interest != 100 {
-		t.Errorf("flat recalc (12000 − 1000 − 2000 over 10) = %+v", inst2.Data[2])
-	}
-	// a purchase is mine to owe
-	f.do("POST", "/debt-plans", "createDebtPlan", map[string]any{"name": "x", "direction": "paid",
-		"creditor": map[string]any{"person_name": "บอย"},
-		"plan":     map[string]any{"principal": 100, "count": 1, "start_date": f.day(0), "interest_method": "none"}}, 400, nil)
+	// a plan is monthly with an end count
+	bad := map[string]any{"type": "debt", "debt_kind": "repayment", "debt_direction": "received",
+		"counterparty": map[string]any{"institution_id": inst}, "schedule": f.monthly(1, f.day(0), nil),
+		"plan": map[string]any{"principal": 100, "interest_method": "none"}}
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "x", "rules": []any{bad}}, 400, nil)
 }
 
-// A card plan: the card is the creditor, no debt row, no rule (its bill pays it); the card's bill: a
-// transfer rule into the card each round, asking its amount.
+// A card plan: an expense on the card, no debt row, its rounds paid by the bill (nothing to
+// confirm); the card's bill: a transfer rule into the card each round, asking its amount.
 func TestCardPlanAndBill(t *testing.T) {
 	f := newRecFix(t)
 	f.seedCategories()
 	card := testdb.Account(t, f.pool, f.me)
 	f.exec(`UPDATE accounts SET type = 'credit_card', credit_limit = 50000, balance = 0 WHERE id = $1`, card)
-	var pl PlanView
-	f.do("POST", "/debt-plans", "createDebtPlan", map[string]any{"name": "ผ่อนคอม", "creditor": map[string]any{"account_id": card},
-		"plan": map[string]any{"principal": 42000, "count": 12, "start_date": f.day(10), "interest_method": "none"}},
-		http.StatusCreated, &pl)
-	if pl.Creditor.Kind != "card" || pl.Creditor.Account == nil || pl.Purchase != nil {
-		t.Fatalf("card plan = %+v", pl)
+	rule := f.planRule(map[string]any{"type": "expense", "category_id": f.food, "source": map[string]any{"account_id": card}},
+		f.day(10), 12, map[string]any{"principal": 42000, "interest_method": "none"})
+	var plan ItemPage
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ผ่อนคอม", "rules": []any{rule}}, http.StatusCreated, &plan)
+	if plan.Plan == nil || plan.Plan.Creditor.Kind != "card" || plan.Plan.Creditor.Account == nil || plan.Plan.Purchase != nil ||
+		plan.Lines[0].Amount == nil || *plan.Lines[0].Amount != 3500 {
+		t.Fatalf("card plan = %+v", plan.Plan)
 	}
 	var n int
 	_ = f.pool.QueryRow(f.ctx, `SELECT COUNT(*) FROM personal_debts WHERE user_id = $1`, f.me).Scan(&n)
 	if n != 0 {
 		t.Errorf("a card plan wrote %d debt rows", n)
 	}
-	f.do("POST", "/debt-plans/"+pl.ID.String()+"/pay", "payDebtPlanInstallment", map[string]any{"account_id": f.wallet}, 409, nil)
-	sched := f.monthly(f.today.Day(), f.day(0), nil)
-	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "x", "rules": []any{map[string]any{"type": "debt",
-		"debt_plan_id": pl.ID, "source": map[string]any{"account_id": f.wallet}, "schedule": sched}}}, 400, nil)
+	f.do("POST", "/recurring/"+plan.ID.String()+"/occurrences/"+f.day(10)+"/confirm", "confirmRecurringOccurrence",
+		map[string]any{}, 409, nil)
+	// a plan on a cash wallet is refused: only a card's bill pays an expense plan
+	bad := f.planRule(map[string]any{"type": "expense", "category_id": f.food, "source": map[string]any{"account_id": f.wallet}},
+		f.day(0), 3, map[string]any{"principal": 300, "interest_method": "none"})
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "x", "rules": []any{bad}}, 400, nil)
 	// the card's bill
+	sched := f.monthly(f.today.Day(), f.day(0), nil)
 	bill := map[string]any{"type": "transfer", "to_account_id": card, "amount_mode": "ask", "source": map[string]any{"account_id": f.wallet},
 		"schedule": sched}
 	var p ItemPage
@@ -321,9 +317,9 @@ func TestCardSummaryAndPrefill(t *testing.T) {
 	f.exec(`UPDATE accounts SET type = 'credit_card', credit_limit = 50000, statement_date = $2 WHERE id = $1`, card, day)
 	spend := map[string]any{"type": "expense", "account_id": card, "amount": 2095, "category_id": f.food, "date": f.day(-3)}
 	f.do("POST", "/transactions", "createTransaction", spend, http.StatusCreated, nil)
-	var pl PlanView
-	f.do("POST", "/debt-plans", "createDebtPlan", map[string]any{"name": "ผ่อนคอม", "creditor": map[string]any{"account_id": card},
-		"plan": map[string]any{"principal": 42000, "count": 12, "start_date": f.day(-2), "interest_method": "none"}}, http.StatusCreated, &pl)
+	rule := f.planRule(map[string]any{"type": "expense", "category_id": f.food, "source": map[string]any{"account_id": card}},
+		f.day(-2), 12, map[string]any{"principal": 42000, "interest_method": "none"})
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ผ่อนคอม", "rules": []any{rule}}, http.StatusCreated, nil)
 	var sm CardSummary
 	f.do("GET", "/card-summaries/"+card.String(), "getCardSummary", nil, 200, &sm)
 	if sm.Bill.Spending != 2095 || sm.Bill.Installments != 3500 || sm.Bill.Left != 5595 || len(sm.Plans) != 1 || sm.Unbilled != 38500 {
@@ -368,12 +364,14 @@ func TestCardSummaryAndPrefill(t *testing.T) {
 // A card plan shows while it has an installment not billed yet, or one in the last bill while that
 // bill is not paid in full.
 func TestPlanLeft(t *testing.T) {
-	bill := CardBill{CycleEnd: "2026-11-25", Left: 26161.31}
-	last := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "due"}}}
-	more := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "due"}, {Seq: 2, DueDate: "2026-12-25", Status: "upcoming"}}}
-	ticked := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "paid"}}}
-	if !planLeft(last, bill) || !planLeft(more, bill) || planLeft(ticked, bill) {
-		t.Errorf("bill unpaid: last %v more %v ticked %v", planLeft(last, bill), planLeft(more, bill), planLeft(ticked, bill))
+	bill := CardBill{CycleStart: "2026-10-26", CycleEnd: "2026-11-25", Left: 26161.31}
+	last := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "paid"}}} // billed
+	more := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "paid"}, {Seq: 2, DueDate: "2026-12-25", Status: "upcoming"}}}
+	older := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-10-25", Status: "paid"}}}
+	skipped := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "skipped"}}}
+	if !planLeft(last, bill) || !planLeft(more, bill) || planLeft(older, bill) || planLeft(skipped, bill) {
+		t.Errorf("bill unpaid: last %v more %v older %v skipped %v", planLeft(last, bill), planLeft(more, bill),
+			planLeft(older, bill), planLeft(skipped, bill))
 	}
 	bill.Left = 0
 	if planLeft(last, bill) || !planLeft(more, bill) {
@@ -485,8 +483,8 @@ func TestPersonAskPrefill(t *testing.T) {
 	}
 }
 
-// Quick create "ผ่อน": an expense on a card + its card plan (the card is the creditor, no rule, no
-// debt row) in one write.
+// Quick create "ผ่อน": an expense on a card + its installment recurring (a card plan: the card is the
+// creditor, no debt row) in one write.
 func TestQuickCreateInstallment(t *testing.T) {
 	f := newRecFix(t)
 	card := f.wallet
@@ -494,19 +492,27 @@ func TestQuickCreateInstallment(t *testing.T) {
 	body := map[string]any{"type": "expense", "account_id": card, "amount": 9000, "category_id": f.food, "date": f.day(0),
 		"description": "ทีวี", "installment": map[string]any{"count": 3}}
 	var res struct {
-		DebtPlanID *uuid.UUID `json:"debt_plan_id"`
+		InstallmentID *uuid.UUID `json:"installment_id"`
 		Rows       []struct {
 			Amount float64 `json:"amount"`
 		} `json:"rows"`
 	}
 	f.do("POST", "/transactions", "createTransaction", body, http.StatusCreated, &res)
-	if res.DebtPlanID == nil || len(res.Rows) != 1 || res.Rows[0].Amount != 9000 {
+	if res.InstallmentID == nil || len(res.Rows) != 1 || res.Rows[0].Amount != 9000 {
 		t.Fatalf("create = %+v", res)
 	}
-	var pl PlanView
-	f.do("GET", "/debt-plans/"+res.DebtPlanID.String(), "getDebtPlan", nil, 200, &pl)
-	if pl.Name != "ทีวี" || pl.Count != 3 || pl.Creditor.Kind != "card" || pl.Purchase == nil || pl.StartDate[8:] != "25" {
+	var p ItemPage
+	f.do("GET", "/recurring/"+res.InstallmentID.String(), "getRecurring", nil, 200, &p)
+	pl := p.Plan
+	if pl == nil || pl.Name != "ทีวี" || pl.Count != 3 || pl.Creditor.Kind != "card" || pl.Purchase == nil || pl.StartDate[8:] != "25" ||
+		p.TrackingType != "installment" {
 		t.Fatalf("plan = %+v", pl)
+	}
+	// the card bill leaves the purchase out: its rounds are billed instead
+	var sm CardSummary
+	f.do("GET", "/card-summaries/"+card.String(), "getCardSummary", nil, 200, &sm)
+	if sm.Current.Spending != 0 || len(sm.Plans) != 1 || sm.Plans[0].ID != p.ID {
+		t.Errorf("card summary = current %+v plans %d", sm.Current, len(sm.Plans))
 	}
 	var n int
 	_ = f.pool.QueryRow(f.ctx, `SELECT COUNT(*) FROM personal_debts WHERE user_id = $1`, f.me).Scan(&n)
@@ -519,17 +525,17 @@ func TestQuickCreateInstallment(t *testing.T) {
 	}
 }
 
-// One call per page (2026-12-03): the debts page's overview keys each recurring by the card / plan
-// it touches; the plan page, with include=boxes, carries its recurring box; the recurring page's
-// month list carries the due rows with with_due=true.
+// One call per page (2026-12-03): the debts page's overview keys each recurring by the card it
+// touches and lists the plans; the recurring page's month list carries the due rows with with_due=true.
 func TestPageBoxes(t *testing.T) {
 	f := newRecFix(t)
 	f.seedCategories()
 	card := testdb.Account(t, f.pool, f.me)
 	f.exec(`UPDATE accounts SET type = 'credit_card', credit_limit = 50000, statement_date = 1 WHERE id = $1`, card)
-	var pl PlanView
-	f.do("POST", "/debt-plans", "createDebtPlan", map[string]any{"name": "ผ่อนคอม", "creditor": map[string]any{"account_id": card},
-		"plan": map[string]any{"principal": 12000, "count": 12, "start_date": f.day(-2), "interest_method": "none"}}, http.StatusCreated, &pl)
+	rule := f.planRule(map[string]any{"type": "expense", "category_id": f.food, "source": map[string]any{"account_id": card}},
+		f.day(-2), 12, map[string]any{"principal": 12000, "interest_method": "none"})
+	var pl ItemPage
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ผ่อนคอม", "rules": []any{rule}}, http.StatusCreated, &pl)
 	var bill ItemPage
 	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "บิล KTC", "rules": []any{map[string]any{"type": "transfer",
 		"to_account_id": card, "amount": 500, "source": map[string]any{"account_id": f.wallet},
@@ -554,12 +560,9 @@ func TestPageBoxes(t *testing.T) {
 		t.Errorf("card key misses the bill recurring: %+v", ov.Recurrings)
 	}
 
-	var plan PlanView
-	f.do("GET", "/debt-plans/"+pl.ID.String()+"?include=boxes", "getDebtPlan", nil, 200, &plan)
-	if plan.RecurringBox == nil {
-		t.Fatal("plan page without its recurring box")
+	if ov.Plans[0].ID != pl.ID {
+		t.Errorf("overview plan = %+v", ov.Plans[0])
 	}
-	f.do("GET", "/debt-plans/"+pl.ID.String(), "getDebtPlan", nil, 200, &plan)
 
 	// the wallet page's boxes (wired into GET /accounts/:id?include=boxes in main)
 	box, cardSum, err := f.svc.WalletBoxes(f.ctx, f.me, card, true, "")

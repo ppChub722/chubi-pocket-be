@@ -64,7 +64,8 @@ const ruleColumns = `id, user_id,
 	created_at, updated_at, goal_id, kind, trial_until,
 	tracked_from, due_notified_until, notify, auto_accept, auto_accepted_until, paused_from, pause_reason, gaps,
 	contact_id, person_name, debt_kind, debt_direction, zero_rounds,
-	id, paid_by_contact_id, paid_by_person_name, institution_id, debt_plan_id, amount_mode, repays_id`
+	id, paid_by_contact_id, paid_by_person_name, institution_id, principal::float8, amount_mode, repays_id,
+	interest_method, interest_rate::float8, origin, purchase_transaction_id`
 
 func scanRule(row pgx.Row) (*Rule, error) {
 	var (
@@ -83,7 +84,8 @@ func scanRule(row pgx.Row) (*Rule, error) {
 		&r.CreatedAt, &r.UpdatedAt, &r.GoalID, &r.Kind, &r.TrialUntil,
 		&r.TrackedFrom, &r.DueNotifiedUntil, &r.Notify, &r.AutoAccept, &r.AutoAcceptedUntil, &r.PausedFrom, &r.PauseReason, &r.Gaps,
 		&r.ContactID, &r.PersonName, &r.DebtKind, &r.DebtDirection, &r.ZeroRounds,
-		&r.RecurringID, &r.PaidByContactID, &r.PaidByPersonName, &r.InstitutionID, &r.DebtPlanID, &r.AmountMode, &r.RepaysRuleID); err != nil {
+		&r.RecurringID, &r.PaidByContactID, &r.PaidByPersonName, &r.InstitutionID, &r.Principal, &r.AmountMode, &r.RepaysRuleID,
+		&r.InterestMethod, &r.InterestRate, &r.Origin, &r.PurchaseTransactionID); err != nil {
 		return nil, err
 	}
 	if name != nil {
@@ -162,7 +164,8 @@ func saveRuleTx(ctx context.Context, tx pgx.Tx, r *Rule) error {
 		r.EndDate, r.EndCount, r.TotalCount, r.GeneratedUntil, r.Status, r.GoalID, r.Kind, r.TrialUntil,
 		r.TrackedFrom, r.DueNotifiedUntil, r.Notify, r.AutoAccept, r.AutoAcceptedUntil, r.PausedFrom, r.PauseReason, gapsJSON(r.Gaps),
 		r.ContactID, r.PersonName, r.DebtKind, r.DebtDirection, r.ZeroRounds,
-		r.RecurringID, r.PaidByContactID, shared.CleanText(r.PaidByPersonName), r.InstitutionID, r.DebtPlanID, r.amountMode(), r.RepaysRuleID}
+		r.RecurringID, r.PaidByContactID, shared.CleanText(r.PaidByPersonName), r.InstitutionID, r.Principal, r.amountMode(), r.RepaysRuleID,
+		r.InterestMethod, r.InterestRate, r.Origin, r.PurchaseTransactionID}
 	var err error
 	if r.ID == uuid.Nil {
 		r.ID, _ = uuid.NewV7()
@@ -183,10 +186,11 @@ func saveRuleTx(ctx context.Context, tx pgx.Tx, r *Rule) error {
 			end_date, end_count, total_count, generated_until, status, goal_id, kind, trial_until,
 			tracked_from, due_notified_until, notify, auto_accept, auto_accepted_until, paused_from, pause_reason, gaps,
 			contact_id, person_name, debt_kind, debt_direction, zero_rounds,
-			name, paid_by_contact_id, paid_by_person_name, institution_id, debt_plan_id, amount_mode, repays_id)
+			name, paid_by_contact_id, paid_by_person_name, institution_id, principal, amount_mode, repays_id,
+			interest_method, interest_rate, origin, purchase_transaction_id)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
 			        $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27,
-			        $28, $29, $30, $31, $32, $33, $34, $35::jsonb, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47)`, args...)
+			        $28, $29, $30, $31, $32, $33, $34, $35::jsonb, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51)`, args...)
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE recurrings SET
 			type = $3, amount = $4, account_id = $5, to_account_id = $6, category_id = $7, tag_ids = $8,
@@ -196,7 +200,8 @@ func saveRuleTx(ctx context.Context, tx pgx.Tx, r *Rule) error {
 			tracked_from = $28, due_notified_until = $29, notify = $30, auto_accept = $31, auto_accepted_until = $32, paused_from = $33,
 			pause_reason = $34, gaps = $35::jsonb, contact_id = $36, person_name = $37, debt_kind = $38, debt_direction = $39,
 			zero_rounds = $40, paid_by_contact_id = $42, paid_by_person_name = $43, institution_id = $44,
-			debt_plan_id = $45, amount_mode = $46, repays_id = $47
+			principal = $45, amount_mode = $46, repays_id = $47,
+			interest_method = $48, interest_rate = $49, origin = $50, purchase_transaction_id = $51
 			WHERE id = $1 AND user_id = $2 AND id = $41`, args...)
 	}
 	if err != nil {

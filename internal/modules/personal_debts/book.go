@@ -51,7 +51,6 @@ type EntryInput struct {
 	// item the row belongs to.
 	InstitutionID *uuid.UUID
 	RecurringID   *uuid.UUID
-	DebtPlanID    *uuid.UUID
 }
 
 // CreateEntryTx writes the row (and its transaction) inside the caller's DB transaction and answers
@@ -99,7 +98,7 @@ func (s *Service) insertRowTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, 
 	entry := &Entry{
 		UserID: userID, Kind: in.Kind, Direction: in.Direction, ContactID: in.ContactID, PersonName: in.PersonName,
 		Amount: in.Amount, Date: in.Date, Description: in.Description, Note: in.Note, DueDate: in.DueDate,
-		ProjectID: in.ProjectID, InstitutionID: in.InstitutionID, RecurringID: in.RecurringID, DebtPlanID: in.DebtPlanID,
+		ProjectID: in.ProjectID, InstitutionID: in.InstitutionID, RecurringID: in.RecurringID,
 	}
 	if entry.InstitutionID != nil {
 		entry.ContactID = nil
@@ -323,64 +322,3 @@ func checkRecurringTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, id *uuid
 	return err
 }
 
-// checkPlanTx — a row's debt plan: one of mine whose creditor is the page's key (never a card plan).
-func checkPlanTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, id *uuid.UUID, rawKey string) error {
-	if id == nil {
-		return nil
-	}
-	k, err := shared.ParseDebtKey(rawKey)
-	if err != nil {
-		return err
-	}
-	var key *string
-	err = tx.QueryRow(ctx, `SELECT CASE WHEN institution_id IS NOT NULL THEN 'i:' || institution_id::text
-			WHEN contact_id IS NOT NULL THEN 'c:' || contact_id::text
-			WHEN person_name IS NOT NULL THEN 'n:' || LOWER(TRIM(person_name)) END
-		FROM debt_plans WHERE id = $1 AND user_id = $2`, *id, userID).Scan(&key)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (key == nil || *key != k.Key())) {
-		return invalid("debt_plan_id is not a plan of this counterparty")
-	}
-	return err
-}
-
-// planOfItem — the plan a recurring's rules pay (its first plan rule; nil = none).
-func planOfItem(ctx context.Context, tx pgx.Tx, itemID uuid.UUID) (*uuid.UUID, error) {
-	var id *uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT debt_plan_id FROM recurrings WHERE id = $1 AND debt_plan_id IS NOT NULL
-		ORDER BY created_at, id LIMIT 1`, itemID).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	return id, err
-}
-
-// tickInstallmentsTx — the installments a repayment of a plan ticks: seqs, or (nil) the oldest
-// unticked one.
-func tickInstallmentsTx(ctx context.Context, tx pgx.Tx, userID, planID uuid.UUID, seqs *[]int, debtID uuid.UUID) error {
-	var list []int
-	if seqs != nil {
-		list = *seqs
-	} else {
-		var seq int
-		err := tx.QueryRow(ctx, `SELECT seq FROM debt_installments WHERE debt_plan_id = $1 AND user_id = $2
-			AND paid_at IS NULL AND NOT skipped ORDER BY seq LIMIT 1`, planID, userID).Scan(&seq)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		list = []int{seq}
-	}
-	for _, seq := range list {
-		tag, err := tx.Exec(ctx, `UPDATE debt_installments SET paid_at = COALESCE(paid_at, NOW()), skipped = FALSE,
-			personal_debt_id = $4 WHERE debt_plan_id = $1 AND user_id = $2 AND seq = $3`, planID, userID, seq, debtID)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return invalid(fmt.Sprintf("installment %d is not on this plan", seq))
-		}
-	}
-	return nil
-}

@@ -128,8 +128,6 @@ var sources = map[string][]source{
 	Recurring: {
 		ts(`recurrings x WHERE x.user_id = $1`),
 		ts(`recurring_items x WHERE x.user_id = $1`),
-		ts(`debt_installments x WHERE x.user_id = $1`),
-		ts(`debt_plans x WHERE x.user_id = $1`),
 		ts(`institutions x WHERE x.user_id = $1`),
 		ts(`accounts x WHERE x.id IN ` + visAcc),
 		ts(`categories x WHERE x.user_id = $1`),

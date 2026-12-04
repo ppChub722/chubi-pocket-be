@@ -121,7 +121,7 @@ func (f *recFix) legacyUpdate(id uuid.UUID, body map[string]any) map[string]any 
 	if ln.AmountMode == AmountAsk {
 		line["amount_mode"] = AmountAsk
 	}
-	if c := ln.Counterparty; c != nil && ln.DebtPlanID == nil {
+	if c := ln.Counterparty; c != nil {
 		cp := map[string]any{}
 		switch {
 		case c.Institution != nil:

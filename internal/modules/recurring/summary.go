@@ -36,7 +36,7 @@ type ListSummary struct {
 
 // MonthHero — this month's rounds by what they book. Expense leaves out saving and installments; a
 // round with no amount yet counts its rule's average (ExpenseApprox = some are estimates, shown
-// "~"). Installment = the debt rules' rounds + card plans' installments billed this month.
+// "~"). Installment = the debt rules' rounds + card plans' rounds (billed by the card) this month.
 type MonthHero struct {
 	Expense       float64 `json:"expense"`
 	ExpenseApprox bool    `json:"expense_approx"`
@@ -58,34 +58,25 @@ func (s *Service) monthHero(ctx context.Context, userID uuid.UUID, rules []*Rule
 	for _, r := range rules {
 		ids = append(ids, r.ID)
 	}
-	// each rule's average recorded amount (the estimate of an unknown one) and, in the same read, the card
-	// plans' installments billed this month (the null row)
+	// each rule's average recorded amount (the estimate of an unknown one)
 	avg := map[uuid.UUID]float64{}
-	var cards float64
 	rows, err := s.db.Query(ctx, `SELECT recurring_id, AVG((draft->>'amount')::numeric)::float8 FROM recurring_items
 		WHERE user_id = $1 AND recurring_id = ANY($2) AND (draft->>'amount') IS NOT NULL
 		  AND (transaction_id IS NOT NULL OR debt_entry_id IS NOT NULL OR saving_entry_id IS NOT NULL OR cleared_at IS NOT NULL)
-		GROUP BY recurring_id
-		UNION ALL
-		SELECT NULL, COALESCE(SUM(i.amount), 0)::float8 FROM debt_installments i JOIN debt_plans p ON p.id = i.debt_plan_id
-		WHERE p.user_id = $1 AND p.account_id IS NOT NULL AND NOT i.skipped AND i.due_date BETWEEN $3 AND $4`, userID, ids, first, last)
+		GROUP BY recurring_id`, userID, ids)
 	if err != nil {
 		return out, fmt.Errorf("rule averages: %w", err)
 	}
 	for rows.Next() {
 		var (
-			id *uuid.UUID
+			id uuid.UUID
 			v  float64
 		)
 		if err := rows.Scan(&id, &v); err != nil {
 			rows.Close()
 			return out, err
 		}
-		if id == nil {
-			cards = v
-		} else {
-			avg[*id] = v
-		}
+		avg[id] = v
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -106,6 +97,8 @@ func (s *Service) monthHero(ctx context.Context, userID uuid.UUID, rules []*Rule
 		}
 		done := o.status == StatusDone || o.status == StatusPaid
 		switch {
+		case r.isCardPlan():
+			out.Installment += amt
 		case r.Type == TypeSaving:
 			out.Saving += amt
 		case r.Type == typeDebt:
@@ -124,7 +117,6 @@ func (s *Service) monthHero(ctx context.Context, userID uuid.UUID, rules []*Rule
 			}
 		}
 	}
-	out.Installment += cards
 	for _, v := range []*float64{&out.Expense, &out.ExpensePaid, &out.Income, &out.Saving, &out.Installment} {
 		*v = math.Round(*v*100) / 100
 	}

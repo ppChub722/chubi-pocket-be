@@ -109,10 +109,15 @@ func computedOcc(r *Rule, slot time.Time, seqs map[string]int, today time.Time, 
 	if n, ok := seqs[slot.Format(dateLayout)]; ok {
 		o.seq = &n
 	}
+	if x, ok := r.planRounds[slot.Format(dateLayout)]; ok { // a plan round: its installment
+		o.draft.Amount = ptr(x.Amount)
+	}
 	o.draft.Description = ptr(occName(r, slot, o.seq, lang))
 	switch {
 	case slot.Before(r.TrackedFrom):
 		o.status = StatusPaid // before the rule existed: history, never overdue
+	case !slot.After(today) && r.isCardPlan():
+		o.status = StatusPaid // billed: the card's bill pays a card plan's round
 	case !slot.After(today):
 		o.status = StatusDue
 	default:
@@ -141,6 +146,10 @@ func rowOcc(r *Rule, it *itemRow, seqs map[string]int, today time.Time, lang str
 // storedRows loads the stored rows of the given rules; from / to (when set)
 // keep the rows whose date or slot falls in [from, to].
 func (s *Service) storedRows(ctx context.Context, q shared.Querier, userID uuid.UUID, ruleIDs []uuid.UUID, from, to *time.Time) ([]*itemRow, error) {
+	return storedRowsOf(ctx, q, userID, ruleIDs, from, to)
+}
+
+func storedRowsOf(ctx context.Context, q shared.Querier, userID uuid.UUID, ruleIDs []uuid.UUID, from, to *time.Time) ([]*itemRow, error) {
 	if len(ruleIDs) == 0 {
 		return nil, nil
 	}
@@ -323,6 +332,11 @@ func (s *Service) occsInRange(ctx context.Context, q shared.Querier, userID uuid
 	lang := s.lang(ctx, userID)
 	var out []*occ
 	for _, r := range rules {
+		if r.isPlan() && r.planRounds == nil {
+			if _, err := s.loadPlan(ctx, q, userID, r, today); err != nil {
+				return nil, err
+			}
+		}
 		f := from
 		if tracked && r.TrackedFrom.After(f) {
 			f = r.TrackedFrom
@@ -424,6 +438,9 @@ func derefStr(p *string) string {
 // loadOcc finds ONE occurrence of a rule by its slot: the stored row, else the
 // computed one (an error when the rule has no occurrence at that slot).
 func (s *Service) loadOcc(ctx context.Context, q shared.Querier, userID uuid.UUID, r *Rule, slot, today time.Time) (*occ, error) {
+	if _, err := s.loadPlan(ctx, q, userID, r, today); err != nil {
+		return nil, err
+	}
 	rows, err := s.storedRows(ctx, q, userID, []uuid.UUID{r.ID}, &slot, &slot)
 	if err != nil {
 		return nil, err

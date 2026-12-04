@@ -211,8 +211,6 @@ type ruleTarget struct {
 	PersonName      *string
 	InstitutionID   *uuid.UUID
 	DebtDirection   *string
-	DebtPlanID      *uuid.UUID
-	Plan            *planRecord
 	counterpartName string // resolved on save (contact / institution name)
 }
 
@@ -230,19 +228,12 @@ func applyTargetInput(t *ruleTarget, in *LineInput) error {
 		t.CategoryID = in.CategoryID
 	}
 	if t.Type != TypeDebt {
-		if in.Counterparty != nil || in.DebtPlanID != nil {
+		if in.Counterparty != nil {
 			return ErrValidation
 		}
 		return nil
 	}
 	c := in.Counterparty
-	if in.DebtPlanID != nil { // a plan: its creditor and direction (resolveTargetTx)
-		if c != nil {
-			return ErrValidation
-		}
-		t.DebtPlanID = in.DebtPlanID
-		return nil
-	}
 	if c == nil || in.DebtDirection == nil || (*in.DebtDirection != "paid" && *in.DebtDirection != "received") {
 		return ErrValidation
 	}
@@ -270,17 +261,10 @@ func applyTargetInput(t *ruleTarget, in *LineInput) error {
 	return nil
 }
 
-// setPlan — the plan a debt rule pays; its creditor and direction become the rule's.
-func (t *ruleTarget) setPlan(p *planRecord) {
-	t.Plan, t.DebtPlanID = p, &p.ID
-	t.ContactID, t.PersonName, t.InstitutionID = p.ContactID, p.PersonName, p.InstitutionID
-	t.DebtDirection = ptr(p.Direction)
-}
-
 // targetOf — the target a stored rule carries (its debt direction back on the debt's side).
 func targetOf(r *Rule) ruleTarget {
 	t := ruleTarget{Type: r.Type, CategoryID: r.CategoryID, TagIDs: append([]uuid.UUID{}, r.TagIDs...), GoalID: r.GoalID,
-		ContactID: r.ContactID, PersonName: r.PersonName, InstitutionID: r.InstitutionID, DebtPlanID: r.DebtPlanID}
+		ContactID: r.ContactID, PersonName: r.PersonName, InstitutionID: r.InstitutionID}
 	if r.DebtDirection != nil {
 		t.DebtDirection = ptr(*r.DebtDirection)
 		if r.DebtKind != nil && *r.DebtKind == DebtKindRepayment { // a repayment books the way back
@@ -299,7 +283,7 @@ func itemToLine(it *itemRecord, t *ruleTarget, r *Rule) {
 	r.Name, r.Description, r.Note, r.IconCode = it.Name, it.Description, it.Note, it.IconCode
 	r.Type, r.Kind = t.Type, lineKind(t, r.EndKind, r.AmountMode)
 	r.TagIDs = append([]uuid.UUID{}, t.TagIDs...)
-	r.CategoryID, r.GoalID, r.TrialUntil, r.DebtPlanID = nil, nil, nil, nil
+	r.CategoryID, r.GoalID, r.TrialUntil = nil, nil, nil
 	switch t.Type {
 	case TypeSaving:
 		r.GoalID, r.TagIDs = t.GoalID, []uuid.UUID{}
@@ -317,14 +301,14 @@ func itemToLine(it *itemRecord, t *ruleTarget, r *Rule) {
 	}
 	r.ContactID, r.PersonName, r.DebtDirection, r.InstitutionID = nil, nil, nil, nil
 	if t.Type == TypeDebt {
-		r.ContactID, r.InstitutionID, r.DebtPlanID = t.ContactID, t.InstitutionID, t.DebtPlanID
+		r.ContactID, r.InstitutionID = t.ContactID, t.InstitutionID
 		name := t.counterpartName
 		if name == "" && t.PersonName != nil {
 			name = *t.PersonName
 		}
 		r.PersonName = &name
-		if r.DebtKind == nil || t.DebtPlanID != nil {
-			r.DebtKind = ptr(DebtKindRepayment) // a plan's rounds pay it back
+		if r.DebtKind == nil {
+			r.DebtKind = ptr(DebtKindRepayment)
 		}
 		r.DebtDirection = lineDirection(t.DebtDirection, r.DebtKind)
 	} else {

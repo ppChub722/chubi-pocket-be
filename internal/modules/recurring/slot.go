@@ -19,9 +19,6 @@ import (
 
 type ConfirmRequest struct {
 	Fields
-	// MarkInstallments — a payment round of an item with a plan: the installments it ticks
-	// ([] = none); absent = the oldest open one (0.4.3).
-	MarkInstallments *[]int `json:"mark_installments"`
 	// BillDiff — a card bill round (a transfer into a card): the actual bill differed from what
 	// was recorded and the user said book it (spec §2.3 bill confirm sheet; never automatic).
 	BillDiff *BillDiff `json:"bill_diff"`
@@ -134,6 +131,9 @@ func truncRunes(s *string, n int) *string {
 // and auto-create all come through here. A skipped or paid occurrence is filled
 // straight away (0.4.1-1 R4): the mark goes.
 func (s *Service) recordOccurrenceTx(ctx context.Context, tx pgx.Tx, r *Rule, row *itemRow, date *time.Time, auto bool, lang string) ([]uuid.UUID, any, error) {
+	if r.isCardPlan() { // the card's bill pays a card plan's rounds: nothing to record
+		return nil, nil, ErrInvalidTransition
+	}
 	if row.filled() {
 		return nil, nil, ErrAlreadyRecorded
 	}
@@ -359,7 +359,7 @@ func (s *Service) Confirm(ctx context.Context, userID, ruleID uuid.UUID, slot ti
 		d, _ := parseDate(*req.Date)
 		date = &d
 	}
-	touched, txRow, err := s.recordOccurrenceTx(withMarks(ctx, req.MarkInstallments), tx, r, row, date, false, s.lang(ctx, userID))
+	touched, txRow, err := s.recordOccurrenceTx(ctx, tx, r, row, date, false, s.lang(ctx, userID))
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +395,7 @@ func (s *Service) bookBillDiffTx(ctx context.Context, tx pgx.Tx, r *Rule, d *Bil
 // SkipOcc skips an open (or paid) occurrence. A filled one is refused: its
 // transaction is unlinked or deleted first (0.4.1-1, owner answer 6).
 func (s *Service) SkipOcc(ctx context.Context, userID, ruleID uuid.UUID, slot time.Time, tz string) (*ItemWriteResult, error) {
-	_, _, o, err := s.occCtx(ctx, s.db, userID, ruleID, slot, tz)
+	today, r, o, err := s.occCtx(ctx, s.db, userID, ruleID, slot, tz)
 	if err != nil {
 		return nil, err
 	}
@@ -421,6 +421,9 @@ func (s *Service) SkipOcc(ctx context.Context, userID, ruleID uuid.UUID, slot ti
 	if err := saveItemTx(ctx, tx, row); err != nil {
 		return nil, err
 	}
+	if err := planSkipTx(ctx, tx, r, 1, today); err != nil { // a plan round moves to the end
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -433,12 +436,14 @@ func blank(it *itemRow) bool {
 
 // RestoreOcc undoes a skip.
 func (s *Service) RestoreOcc(ctx context.Context, userID, ruleID uuid.UUID, slot time.Time, tz string) (*ItemWriteResult, error) {
-	return s.flip(ctx, userID, ruleID, slot, tz, func(row *itemRow) error {
+	return s.flipThen(ctx, userID, ruleID, slot, tz, func(row *itemRow) error {
 		if !row.Archived {
 			return ErrInvalidTransition
 		}
 		row.Archived = false
 		return nil
+	}, func(tx pgx.Tx, r *Rule, today time.Time) error {
+		return planSkipTx(ctx, tx, r, -1, today) // the plan's extra end round goes again
 	})
 }
 
@@ -493,7 +498,13 @@ func (s *Service) UnmarkPaid(ctx context.Context, userID, ruleID uuid.UUID, slot
 // flip stores the occurrence, applies fn to its row and drops the row again when
 // nothing is left on it (the occurrence is computed once more).
 func (s *Service) flip(ctx context.Context, userID, ruleID uuid.UUID, slot time.Time, tz string, fn func(*itemRow) error) (*ItemWriteResult, error) {
-	_, _, o, err := s.occCtx(ctx, s.db, userID, ruleID, slot, tz)
+	return s.flipThen(ctx, userID, ruleID, slot, tz, fn, nil)
+}
+
+// flipThen — flip, then (when set) then in the same transaction.
+func (s *Service) flipThen(ctx context.Context, userID, ruleID uuid.UUID, slot time.Time, tz string, fn func(*itemRow) error,
+	then func(pgx.Tx, *Rule, time.Time) error) (*ItemWriteResult, error) {
+	today, r, o, err := s.occCtx(ctx, s.db, userID, ruleID, slot, tz)
 	if err != nil {
 		return nil, err
 	}
@@ -515,6 +526,11 @@ func (s *Service) flip(ctx context.Context, userID, ruleID uuid.UUID, slot time.
 		}
 	} else if err := saveItemTx(ctx, tx, row); err != nil {
 		return nil, err
+	}
+	if then != nil {
+		if err := then(tx, r, today); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

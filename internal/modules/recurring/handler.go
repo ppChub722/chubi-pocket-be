@@ -120,8 +120,6 @@ func mapError(c *gin.Context, err error) {
 		response.BadRequest(c, apierr.RecurringSourceInvalid, err.Error(), nil)
 	case errors.Is(err, ErrPlanInvalid):
 		response.Fail(c, http.StatusBadRequest, apierr.PlanInvalid, "Invalid plan", apierr.FieldsOf(err))
-	case errors.Is(err, ErrPlanNotFound):
-		response.NotFound(c, apierr.NotFound, err.Error())
 	case errors.Is(err, ErrInstallmentNotFound):
 		response.NotFound(c, apierr.InstallmentNotFound, err.Error())
 	case errors.Is(err, institutions.ErrNotFound), errors.Is(err, institutions.ErrInvalidState):

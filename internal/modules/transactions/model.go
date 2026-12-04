@@ -145,8 +145,9 @@ type WriteResult struct {
 	PersonBalances []any `json:"person_balances,omitempty"`
 	// Effects (0.4.1-1 B2) — everything the write changed, linked sides included.
 	Effects shared.Effects `json:"effects"`
-	// RecurringID (0.4.3) — the installment item a create with `installment` made; null otherwise.
-	DebtPlanID *uuid.UUID `json:"debt_plan_id"`
+	// InstallmentID — the installment recurring a create with `installment` made (2026-12-04: debt
+	// plans merged into recurrings); null otherwise.
+	InstallmentID *uuid.UUID `json:"installment_id"`
 }
 
 type DeleteResult struct {
