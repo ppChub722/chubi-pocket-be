@@ -73,6 +73,9 @@ func ruleBaseDraft(r *Rule) pending.Draft {
 		if r.PaidByPersonName == nil { // 0.4.3: a person-paid round is my expense in the item's category
 			d.CategoryID, d.TagIDs = nil, nil
 		}
+		if r.isCardRepay() { // a card round: paid into the card
+			d.TransferToAccountID = r.ToAccountID
+		}
 	}
 	return d
 }
