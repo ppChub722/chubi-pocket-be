@@ -14,8 +14,8 @@ import (
 )
 
 // CardInstallmentTx — quick create "ผ่อน": the purchase is on the card at full price; this makes its
-// installment recurring (2026-12-04, a plan on a recurring): an expense on the card, count rounds from
-// the card's next statement, paid by the card's bill (no transaction of its own). Wired into
+// installment recurring: a debt repayment to the card (2026-12-04), count rounds on the card's
+// statement day from its next statement, each in the card's bill. Wired into
 // transactions.WithInstallments; answers the recurring's id.
 func (s *Service) CardInstallmentTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, purchase transactions.TransactionDetail,
 	in transactions.InstallmentRequest) (uuid.UUID, error) {
@@ -52,8 +52,9 @@ func (s *Service) CardInstallmentTx(ctx context.Context, tx pgx.Tx, userID uuid.
 	if err != nil {
 		return uuid.Nil, err
 	}
-	line := LineInput{Type: ptr(TypeExpense), CategoryID: purchase.CategoryID, Amount: in.InstallmentAmount,
-		Source: SourceInput{AccountID: purchase.AccountID},
+	line := LineInput{Type: ptr(TypeDebt), DebtKind: ptr(DebtKindRepayment), DebtDirection: ptr("received"),
+		Counterparty: &CounterpartyInput{AccountID: purchase.AccountID}, CategoryID: purchase.CategoryID,
+		Amount: in.InstallmentAmount,
 		Schedule: &Schedule{RecurrenceRule: RecurrenceRule{Freq: "monthly", Interval: 1, Monthly: &Monthly{Mode: "day"},
 			MonthDays: []int{first.Day()}}, StartDate: first.Format(dateLayout), End: &RecurrenceEnd{Kind: "count", Count: &count}},
 		Plan: &LinePlanInput{Principal: purchase.Amount, InterestMethod: method, InterestRate: in.InterestRate}}

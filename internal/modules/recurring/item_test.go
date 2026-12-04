@@ -120,6 +120,12 @@ func TestRecurringPaidByLine(t *testing.T) {
 }
 
 // planRule — an installment line: monthly on start's day, count rounds, with a plan.
+// cardRule — a card installment line: a debt repayment to the card.
+func (f *recFix) cardRule(card uuid.UUID) map[string]any {
+	return map[string]any{"type": "debt", "debt_kind": "repayment", "debt_direction": "received", "category_id": f.food,
+		"counterparty": map[string]any{"account_id": card}}
+}
+
 func (f *recFix) planRule(line map[string]any, start string, count int, plan map[string]any) map[string]any {
 	day := f.today.Day()
 	if d, err := parseDate(start); err == nil {
@@ -256,15 +262,14 @@ func TestLoanPlanInterest(t *testing.T) {
 	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "x", "rules": []any{bad}}, 400, nil)
 }
 
-// A card plan: an expense on the card, no debt row, its rounds paid by the bill (nothing to
-// confirm); the card's bill: a transfer rule into the card each round, asking its amount.
+// A card plan: a debt repayment to the card, no debt row; confirming a round is a transfer into
+// the card (2026-12-04); the card's bill: a transfer rule into the card each round, asking its amount.
 func TestCardPlanAndBill(t *testing.T) {
 	f := newRecFix(t)
 	f.seedCategories()
 	card := testdb.Account(t, f.pool, f.me)
 	f.exec(`UPDATE accounts SET type = 'credit_card', credit_limit = 50000, balance = 0 WHERE id = $1`, card)
-	rule := f.planRule(map[string]any{"type": "expense", "category_id": f.food, "source": map[string]any{"account_id": card}},
-		f.day(10), 12, map[string]any{"principal": 42000, "interest_method": "none"})
+	rule := f.planRule(f.cardRule(card), f.day(10), 12, map[string]any{"principal": 42000, "interest_method": "none"})
 	var plan ItemPage
 	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ผ่อนคอม", "rules": []any{rule}}, http.StatusCreated, &plan)
 	if plan.Plan == nil || plan.Plan.Creditor.Kind != "card" || plan.Plan.Creditor.Account == nil || plan.Plan.Purchase != nil ||
@@ -276,11 +281,25 @@ func TestCardPlanAndBill(t *testing.T) {
 	if n != 0 {
 		t.Errorf("a card plan wrote %d debt rows", n)
 	}
+	if len(plan.Touches) != 1 || plan.Touches[0].Kind != "card" || plan.Touches[0].ID != card {
+		t.Errorf("touches = %+v", plan.Touches)
+	}
+	// a round confirmed from a wallet: a transfer into the card, the round paid
+	var res ItemWriteResult
+	before := f.balance()
 	f.do("POST", "/recurring/"+plan.ID.String()+"/occurrences/"+f.day(10)+"/confirm", "confirmRecurringOccurrence",
-		map[string]any{}, 409, nil)
-	// a plan on a cash wallet is refused: only a card's bill pays an expense plan
-	bad := f.planRule(map[string]any{"type": "expense", "category_id": f.food, "source": map[string]any{"account_id": f.wallet}},
+		map[string]any{"account_id": f.wallet}, 200, &res)
+	var cardIn float64
+	_ = f.pool.QueryRow(f.ctx, `SELECT balance::float8 FROM accounts WHERE id = $1`, card).Scan(&cardIn)
+	f.do("GET", "/recurring/"+plan.ID.String(), "getRecurring", nil, 200, &plan)
+	if f.balance() != before-3500 || cardIn != 3500 || plan.Plan.Done != 1 || plan.Plan.LeftCount != 11 {
+		t.Errorf("round paid: wallet %v → %v, card %v, done %d left %d", before, f.balance(), cardIn, plan.Plan.Done, plan.Plan.LeftCount)
+	}
+	// a plan on an expense line, or to a wallet that is not a card, is refused
+	bad := f.planRule(map[string]any{"type": "expense", "category_id": f.food, "source": map[string]any{"account_id": card}},
 		f.day(0), 3, map[string]any{"principal": 300, "interest_method": "none"})
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "x", "rules": []any{bad}}, 400, nil)
+	bad = f.planRule(f.cardRule(f.wallet), f.day(0), 3, map[string]any{"principal": 300, "interest_method": "none"})
 	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "x", "rules": []any{bad}}, 400, nil)
 	// the card's bill
 	sched := f.monthly(f.today.Day(), f.day(0), nil)
@@ -293,8 +312,8 @@ func TestCardPlanAndBill(t *testing.T) {
 		p.Lines[0].AutoAcceptOn {
 		t.Fatalf("card bill = %+v lines %+v", p, p.Lines)
 	}
-	before := f.balance()
-	var res ItemWriteResult
+	f.exec(`UPDATE accounts SET balance = 0 WHERE id = $1`, card)
+	before = f.balance()
 	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
 		map[string]any{"amount": 5595}, 200, &res)
 	var cardBal float64
@@ -317,9 +336,13 @@ func TestCardSummaryAndPrefill(t *testing.T) {
 	f.exec(`UPDATE accounts SET type = 'credit_card', credit_limit = 50000, statement_date = $2 WHERE id = $1`, card, day)
 	spend := map[string]any{"type": "expense", "account_id": card, "amount": 2095, "category_id": f.food, "date": f.day(-3)}
 	f.do("POST", "/transactions", "createTransaction", spend, http.StatusCreated, nil)
-	rule := f.planRule(map[string]any{"type": "expense", "category_id": f.food, "source": map[string]any{"account_id": card}},
-		f.day(-2), 12, map[string]any{"principal": 42000, "interest_method": "none"})
-	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ผ่อนคอม", "rules": []any{rule}}, http.StatusCreated, nil)
+	// rounds locked to the statement day: the first one on the statement that closed yesterday
+	rule := f.planRule(f.cardRule(card), f.day(-2), 12, map[string]any{"principal": 42000, "interest_method": "none"})
+	var plan ItemPage
+	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ผ่อนคอม", "rules": []any{rule}}, http.StatusCreated, &plan)
+	if plan.Plan == nil || plan.Plan.StartDate != f.day(-1) {
+		t.Fatalf("plan start = %+v (want the statement day %s)", plan.Plan, f.day(-1))
+	}
 	var sm CardSummary
 	f.do("GET", "/card-summaries/"+card.String(), "getCardSummary", nil, 200, &sm)
 	if sm.Bill.Spending != 2095 || sm.Bill.Installments != 3500 || sm.Bill.Left != 5595 || len(sm.Plans) != 1 || sm.Unbilled != 38500 {
@@ -333,6 +356,14 @@ func TestCardSummaryAndPrefill(t *testing.T) {
 		len(sm.CurrentSpend) != 1 || sm.CurrentSpend[0].Amount != 300 || sm.CurrentSpend[0].Category == nil ||
 		sm.CurrentSpend[0].Category.ID != f.food || sm.Upcoming != 0 {
 		t.Fatalf("current = %+v spend %+v upcoming %v", sm.Current, sm.CurrentSpend, sm.Upcoming)
+	}
+	// the billed round confirmed today: one more payment of the closed bill (counted by its round)
+	var paid ItemWriteResult
+	f.do("POST", "/recurring/"+plan.ID.String()+"/occurrences/"+f.day(-1)+"/confirm", "confirmRecurringOccurrence",
+		map[string]any{"account_id": f.wallet, "date": f.day(-1)}, 200, &paid)
+	f.do("GET", "/card-summaries/"+card.String(), "getCardSummary", nil, 200, &sm)
+	if sm.Bill.Paid != 3500 || sm.Bill.Left != 2095 || sm.Current.Paid != 0 {
+		t.Fatalf("after the round: bill %+v current %+v", sm.Bill, sm.Current)
 	}
 	var list CardSummaryList
 	f.do("GET", "/card-summaries", "listCardSummaries", nil, 200, &list)
@@ -348,7 +379,7 @@ func TestCardSummaryAndPrefill(t *testing.T) {
 		map[string]any{"bill_diff": map[string]any{"amount": 0, "category": "other"}}, 400, nil)
 	// the actual bill was ฿200 more: booked on the card (asked, never automatic), the transfer as typed
 	f.do("POST", "/recurring/"+p.ID.String()+"/occurrences/"+f.day(0)+"/confirm", "confirmRecurringOccurrence",
-		map[string]any{"amount": 5795, "bill_diff": map[string]any{"amount": 200, "category": "other"}}, 200, &res)
+		map[string]any{"amount": 2295, "bill_diff": map[string]any{"amount": 200, "category": "other"}}, 200, &res)
 	var diffs int
 	_ = f.pool.QueryRow(f.ctx, `SELECT count(*) FROM transactions WHERE account_id = $1 AND type = 'expense' AND amount = 200 AND date = $2`,
 		card, f.day(0)).Scan(&diffs)
@@ -362,12 +393,16 @@ func TestCardSummaryAndPrefill(t *testing.T) {
 }
 
 // A card plan shows while it has an installment not billed yet, or one in the last bill while that
-// bill is not paid in full.
+// bill is not paid in full (a confirmed round has nothing left).
 func TestPlanLeft(t *testing.T) {
 	bill := CardBill{CycleStart: "2026-10-26", CycleEnd: "2026-11-25", Left: 26161.31}
-	last := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "paid"}}} // billed
+	last := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "due"}}} // billed
 	more := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "paid"}, {Seq: 2, DueDate: "2026-12-25", Status: "upcoming"}}}
-	older := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-10-25", Status: "paid"}}}
+	older := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-10-25", Status: "due"}}}
+	confirmed := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "paid"}}}
+	if planLeft(confirmed, bill) {
+		t.Errorf("a confirmed round is left")
+	}
 	skipped := PlanView{Installments: []Installment{{Seq: 1, DueDate: "2026-11-25", Status: "skipped"}}}
 	if !planLeft(last, bill) || !planLeft(more, bill) || planLeft(older, bill) || planLeft(skipped, bill) {
 		t.Errorf("bill unpaid: last %v more %v older %v skipped %v", planLeft(last, bill), planLeft(more, bill),
@@ -483,8 +518,8 @@ func TestPersonAskPrefill(t *testing.T) {
 	}
 }
 
-// Quick create "ผ่อน": an expense on a card + its installment recurring (a card plan: the card is the
-// creditor, no debt row) in one write.
+// Quick create "ผ่อน": an expense on a card + its installment recurring (a repayment to the card: the
+// card is the creditor, no debt row) in one write.
 func TestQuickCreateInstallment(t *testing.T) {
 	f := newRecFix(t)
 	card := f.wallet
@@ -505,7 +540,7 @@ func TestQuickCreateInstallment(t *testing.T) {
 	f.do("GET", "/recurring/"+res.InstallmentID.String(), "getRecurring", nil, 200, &p)
 	pl := p.Plan
 	if pl == nil || pl.Name != "ทีวี" || pl.Count != 3 || pl.Creditor.Kind != "card" || pl.Purchase == nil || pl.StartDate[8:] != "25" ||
-		p.TrackingType != "installment" {
+		p.TrackingType != "installment" || p.Lines[0].Type != TypeDebt {
 		t.Fatalf("plan = %+v", pl)
 	}
 	// the card bill leaves the purchase out: its rounds are billed instead
@@ -532,8 +567,7 @@ func TestPageBoxes(t *testing.T) {
 	f.seedCategories()
 	card := testdb.Account(t, f.pool, f.me)
 	f.exec(`UPDATE accounts SET type = 'credit_card', credit_limit = 50000, statement_date = 1 WHERE id = $1`, card)
-	rule := f.planRule(map[string]any{"type": "expense", "category_id": f.food, "source": map[string]any{"account_id": card}},
-		f.day(-2), 12, map[string]any{"principal": 12000, "interest_method": "none"})
+	rule := f.planRule(f.cardRule(card), f.day(-2), 12, map[string]any{"principal": 12000, "interest_method": "none"})
 	var pl ItemPage
 	f.do("POST", "/recurring", "createRecurring", map[string]any{"name": "ผ่อนคอม", "rules": []any{rule}}, http.StatusCreated, &pl)
 	var bill ItemPage

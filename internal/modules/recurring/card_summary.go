@@ -14,8 +14,10 @@ import (
 
 // Card / PayLater summary (0.4.3): the debt is the wallet's balance. Its bill = what was spent on it
 // in the last closed cycle (plan purchases left out: their installments are billed instead) + the
-// plan installments due in that cycle; paid = what went into the card after the cycle closed. A
-// card bill reminder (amount asked) starts each round with what is left of that bill.
+// card installment rounds due in that cycle; paid = what went into the card after the cycle closed,
+// plus the confirmed rounds of the cycle whenever they were paid (owner 2026-12-04: a confirmed round
+// is one more payment, "มันก็เหมือนกับการจ่ายหลายครั้ง"). A card bill reminder (amount asked) starts
+// each round with what is left of that bill.
 
 // CardBill — one statement cycle of a card.
 type CardBill struct {
@@ -121,7 +123,8 @@ func cardBill(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, re
 
 // cardBillOf — card c's bill for the cycle start..end: its spending (plan purchases left out: their
 // rounds are billed instead), the plan rounds due in it (rounds: the card's, cardPlanRounds), and
-// what went into the card after it closed.
+// what was paid into the card: after it closed, or a round of it confirmed (counted by its round,
+// not its date).
 func cardBillOf(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, start, end time.Time, rounds []Installment) (CardBill, error) {
 	b := CardBill{CycleStart: start.Format(dateLayout), CycleEnd: end.Format(dateLayout)}
 	if c.dueDay != nil {
@@ -134,7 +137,11 @@ func cardBillOf(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, 
 			AND t.date BETWEEN $2 AND $3 AND NOT EXISTS (SELECT 1 FROM recurrings p WHERE p.purchase_transaction_id = t.id)
 			AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.id = t.category_id AND c.system_kind IN ('TRANSFER_OUT', 'WITHDRAW'))), 0)::float8,
 		COALESCE((SELECT SUM(t.amount) FROM transactions t JOIN categories c ON c.id = t.category_id
-			WHERE t.account_id = $1 AND t.type IN ('transfer', 'income') AND t.date > $3 AND c.system_kind IN ('TRANSFER_IN', 'DEPOSIT')), 0)::float8`,
+			LEFT JOIN LATERAL (SELECT COALESCE(i.slot, i.date) AS slot FROM recurring_items i
+				JOIN transactions o ON o.id = i.transaction_id JOIN recurrings r ON r.id = i.recurring_id
+				WHERE o.transfer_group_id = t.transfer_group_id AND r.type = 'debt' AND r.to_account_id = $1 LIMIT 1) rd ON TRUE
+			WHERE t.account_id = $1 AND t.type IN ('transfer', 'income') AND c.system_kind IN ('TRANSFER_IN', 'DEPOSIT')
+			AND (CASE WHEN rd.slot IS NULL THEN t.date > $3 ELSE rd.slot BETWEEN $2 AND $3 END)), 0)::float8`,
 		c.id, start, end).Scan(&b.Spending, &b.Paid)
 	if err != nil {
 		return b, fmt.Errorf("card bill: %w", err)
@@ -235,10 +242,10 @@ func (s *Service) cardUpcoming(ctx context.Context, userID uuid.UUID, c cardRow,
 }
 
 // planLeft — a card plan still has something to pay: a round not billed yet, or one in the last bill
-// while that bill is not paid in full (a billed round reads paid: the card holds it until the bill).
+// while that bill is not paid in full.
 func planLeft(p PlanView, bill CardBill) bool {
 	for _, x := range p.Installments {
-		if x.Status == "skipped" {
+		if x.Status == "skipped" || x.Status == "paid" {
 			continue
 		}
 		if x.DueDate > bill.CycleEnd || (bill.Left > 0 && x.DueDate >= bill.CycleStart) {

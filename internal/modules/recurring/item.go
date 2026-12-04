@@ -200,8 +200,9 @@ func linesOf(ctx context.Context, q shared.Querier, userID uuid.UUID, itemIDs []
 
 // ruleTarget — what a rule books besides its money: type, category, tags, goal and, for a debt
 // rule, its counterparty (a plan: the plan's creditor; else exactly one of a contact / typed name /
-// institution) and direction (paid = they owe me, received = I owe them). A card bill is a plain
-// transfer into the card wallet (to_account_id).
+// institution / card) and direction (paid = they owe me, received = I owe them). A card bill is a
+// plain transfer into the card wallet (to_account_id); a card installment is a repayment to the card
+// (to_account_id too; owner 2026-12-04 "การผ่อนบัตร มันก็คือ recurring จ่ายหนี้").
 type ruleTarget struct {
 	Type            string
 	CategoryID      *uuid.UUID
@@ -210,6 +211,7 @@ type ruleTarget struct {
 	ContactID       *uuid.UUID
 	PersonName      *string
 	InstitutionID   *uuid.UUID
+	CardID          *uuid.UUID
 	DebtDirection   *string
 	counterpartName string // resolved on save (contact / institution name)
 }
@@ -244,14 +246,20 @@ func applyTargetInput(t *ruleTarget, in *LineInput) error {
 	if c.InstitutionID != nil {
 		n++
 	}
+	if c.AccountID != nil {
+		n++
+	}
 	if c.PersonName != nil && strings.TrimSpace(*c.PersonName) != "" && c.ContactID == nil {
 		n++
 	}
 	if n != 1 {
 		return ErrValidation
 	}
-	t.ContactID, t.InstitutionID, t.DebtDirection = c.ContactID, c.InstitutionID, in.DebtDirection
-	if c.ContactID == nil && c.InstitutionID == nil {
+	t.ContactID, t.InstitutionID, t.CardID, t.DebtDirection = c.ContactID, c.InstitutionID, c.AccountID, in.DebtDirection
+	if c.AccountID != nil {
+		t.DebtDirection = ptr("received") // I owe the card
+	}
+	if c.ContactID == nil && c.InstitutionID == nil && c.AccountID == nil {
 		pn := strings.TrimSpace(*c.PersonName)
 		if len([]rune(pn)) > 100 {
 			return ErrValidation
@@ -265,6 +273,9 @@ func applyTargetInput(t *ruleTarget, in *LineInput) error {
 func targetOf(r *Rule) ruleTarget {
 	t := ruleTarget{Type: r.Type, CategoryID: r.CategoryID, TagIDs: append([]uuid.UUID{}, r.TagIDs...), GoalID: r.GoalID,
 		ContactID: r.ContactID, PersonName: r.PersonName, InstitutionID: r.InstitutionID}
+	if r.isCardRepay() {
+		t.CardID = r.ToAccountID
+	}
 	if r.DebtDirection != nil {
 		t.DebtDirection = ptr(*r.DebtDirection)
 		if r.DebtKind != nil && *r.DebtKind == DebtKindRepayment { // a repayment books the way back
@@ -292,7 +303,7 @@ func itemToLine(it *itemRecord, t *ruleTarget, r *Rule) {
 		r.CategoryID = t.CategoryID
 	}
 	if t.Type != TypeTransfer {
-		r.ToAccountID = nil
+		r.ToAccountID = t.CardID // a card installment's card, else none
 	}
 	if r.RepaysRuleID != nil { // a payback: a debt repayment to the person (set from the rule it repays)
 		r.Type, r.Kind, r.CategoryID, r.TagIDs = typeDebt, KindDebt, nil, []uuid.UUID{}

@@ -64,10 +64,15 @@ func (s *Service) CounterpartyItems(ctx context.Context, userID uuid.UUID, key s
 	return out, nil
 }
 
-// ruleKeySQL — a debt rule's counterparty key (alias r), as shared.DebtKey writes it.
-const ruleKeySQL = `(CASE WHEN r.institution_id IS NOT NULL THEN 'i:' || r.institution_id::text
+// ruleKeySQL — a debt rule's counterparty key (alias r), as shared.DebtKey writes it (a card
+// installment: cardKey).
+const ruleKeySQL = `(CASE WHEN r.type = 'debt' AND r.to_account_id IS NOT NULL THEN 'a:' || r.to_account_id::text
+	WHEN r.institution_id IS NOT NULL THEN 'i:' || r.institution_id::text
 	WHEN r.contact_id IS NOT NULL THEN 'c:' || r.contact_id::text
 	ELSE 'n:' || LOWER(TRIM(r.person_name)) END)`
+
+// cardKey — a card installment's counterparty key: the card, no person-book ledger behind it.
+func cardKey(id uuid.UUID) string { return "a:" + id.String() }
 
 // DebtMonth — this month's rounds of the active debt lines still to book (not person-paid ones:
 // they move no money of mine): money out (the rows I pay: lend / pay back) and in.

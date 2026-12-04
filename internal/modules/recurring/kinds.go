@@ -95,7 +95,7 @@ func (r *Rule) finishKind(kind *string) error {
 	case KindDebt:
 		// 0.4.3: a debt item may carry a category / tags: its person-paid rounds are my expense
 		if r.Type != typeDebt || (r.Amount <= 0 && r.RepaysRuleID == nil && r.amountMode() != AmountAsk) || (r.PersonName == nil && r.ContactID == nil) || r.DebtKind == nil || r.DebtDirection == nil ||
-			r.GoalID != nil || r.ToAccountID != nil {
+			r.GoalID != nil || (r.ToAccountID != nil && (r.DebtKind == nil || *r.DebtKind != DebtKindRepayment)) {
 			return ErrValidation
 		}
 	}

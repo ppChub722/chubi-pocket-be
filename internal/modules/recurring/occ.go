@@ -116,8 +116,6 @@ func computedOcc(r *Rule, slot time.Time, seqs map[string]int, today time.Time, 
 	switch {
 	case slot.Before(r.TrackedFrom):
 		o.status = StatusPaid // before the rule existed: history, never overdue
-	case !slot.After(today) && r.isCardPlan():
-		o.status = StatusPaid // billed: the card's bill pays a card plan's round
 	case !slot.After(today):
 		o.status = StatusDue
 	default:

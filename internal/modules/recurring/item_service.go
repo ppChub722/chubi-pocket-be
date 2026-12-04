@@ -47,6 +47,18 @@ func applyItemInput(it *itemRecord, in *RecurringInput) error {
 func resolveTargetTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, t *ruleTarget) error {
 	t.counterpartName = ""
 	switch {
+	case t.CardID != nil: // a card installment: a card / PayLater wallet of mine
+		if err := checkRefsTx(ctx, tx, userID, "expense", t.CardID, nil, nil, nil); err != nil {
+			return err
+		}
+		var typ string
+		if err := tx.QueryRow(ctx, `SELECT name, type FROM accounts WHERE id = $1`, *t.CardID).Scan(&t.counterpartName, &typ); err != nil {
+			return err
+		}
+		if typ != "credit_card" && typ != "pay_later" {
+			return apierr.Wrap(ErrValidation, "the creditor is not a card", apierr.Field("counterparty.account_id", apierr.FieldInvalid))
+		}
+		t.PersonName = &t.counterpartName
 	case t.InstitutionID != nil:
 		if err := institutions.CheckOwned(ctx, tx, userID, *t.InstitutionID, true); err != nil {
 			return err
@@ -142,7 +154,7 @@ func (s *Service) applyLineInputTx(ctx context.Context, tx pgx.Tx, it *itemRecor
 		mode = AmountAsk
 	}
 	if mode == AmountAsk {
-		personRepay := t.Type == TypeDebt && r.DebtKind != nil && *r.DebtKind == DebtKindRepayment && t.InstitutionID == nil
+		personRepay := t.Type == TypeDebt && r.DebtKind != nil && *r.DebtKind == DebtKindRepayment && t.InstitutionID == nil && t.CardID == nil
 		if t.Type != TypeExpense && t.Type != TypeTransfer && !personRepay {
 			return ErrValidation
 		}
@@ -160,7 +172,7 @@ func (s *Service) applyLineInputTx(ctx context.Context, tx pgx.Tx, it *itemRecor
 	default:
 		return ErrValidation
 	}
-	r.ToAccountID = nil
+	r.ToAccountID = t.CardID
 	if t.Type == TypeTransfer {
 		r.ToAccountID = in.ToAccountID
 	}
@@ -198,8 +210,23 @@ func (s *Service) applyLineInputTx(ctx context.Context, tx pgx.Tx, it *itemRecor
 		}
 		r.GeneratedUntil, r.TotalCount = nil, nil
 	}
+	plan := in.Plan
+	if r.isCardRepay() { // a card installment: rounds on the statement day, always a plan
+		if r.DebtKind == nil || *r.DebtKind != DebtKindRepayment {
+			return ErrValidation
+		}
+		if err := lockCardScheduleTx(ctx, tx, r); err != nil {
+			return err
+		}
+		if plan == nil { // an amount a round: that many equal rounds
+			if r.Amount <= 0 || r.EndKind != "count" || r.EndCount == nil {
+				return planInvalid("principal", apierr.FieldRequired)
+			}
+			plan = &LinePlanInput{Principal: round2(r.Amount * float64(*r.EndCount)), InterestMethod: "none"}
+		}
+	}
 	// a plan works its installment out before the kind is checked (an installment needs an amount)
-	if err := applyPlanInputTx(ctx, tx, r, in.Plan); err != nil {
+	if err := applyPlanInputTx(ctx, tx, r, plan); err != nil {
 		return err
 	}
 	r.Kind = lineKind(&t, r.EndKind, r.AmountMode)
@@ -579,6 +606,8 @@ func touchesOf(lines []Line) []Touch {
 			t := Touch{Kind: c.Kind, Key: c.Key, Name: c.Name}
 			if c.Institution != nil {
 				t.ID = c.Institution.ID
+			} else if c.Account != nil {
+				t.ID = c.Account.ID
 			} else if c.Person != nil && c.Person.ContactID != nil {
 				t.ID = *c.Person.ContactID
 			}
@@ -768,13 +797,16 @@ func (s *Service) paidByPersons(ctx context.Context, userID uuid.UUID, lines []*
 // counterparties — each debt rule's counterparty (a plan's: its creditor), with its balance now.
 func (s *Service) counterparties(ctx context.Context, userID uuid.UUID, rules []*Rule) (map[uuid.UUID]Counterparty, error) {
 	out := map[uuid.UUID]Counterparty{}
-	var contacts, insts []uuid.UUID
+	var contacts, insts, cards []uuid.UUID
 	var keys []string
 	for _, r := range rules {
 		if r.Type != typeDebt {
 			continue
 		}
 		keys = append(keys, ruleKey(r))
+		if r.isCardRepay() {
+			cards = append(cards, *r.ToAccountID)
+		}
 		if r.ContactID != nil {
 			contacts = append(contacts, *r.ContactID)
 		}
@@ -790,6 +822,10 @@ func (s *Service) counterparties(ctx context.Context, userID uuid.UUID, rules []
 		return nil, err
 	}
 	irefs, err := shared.LoadInstitutionRefs(ctx, s.db, insts)
+	if err != nil {
+		return nil, err
+	}
+	arefs, err := shared.LoadAccountRefs(ctx, s.db, cards)
 	if err != nil {
 		return nil, err
 	}
@@ -818,6 +854,11 @@ func (s *Service) counterparties(ctx context.Context, userID uuid.UUID, rules []
 		key := ruleKey(r)
 		c := Counterparty{Key: key, Kind: "person", Net: nets[key]}
 		switch {
+		case r.isCardRepay():
+			c.Key, c.Kind, c.Name = "", "card", derefStr(r.PersonName)
+			if a, ok := arefs[*r.ToAccountID]; ok {
+				c.Account, c.Name = &a, a.Name
+			}
 		case r.InstitutionID != nil:
 			c.Kind = "institution"
 			if x, ok := irefs[*r.InstitutionID]; ok {
@@ -836,6 +877,9 @@ func (s *Service) counterparties(ctx context.Context, userID uuid.UUID, rules []
 }
 
 func ruleKey(r *Rule) string {
+	if r.isCardRepay() {
+		return cardKey(*r.ToAccountID)
+	}
 	if r.InstitutionID != nil {
 		return shared.InstitutionKey(*r.InstitutionID)
 	}

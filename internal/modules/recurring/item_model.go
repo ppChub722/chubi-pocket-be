@@ -18,11 +18,12 @@ type PersonInput struct {
 }
 
 // CounterpartyInput — the debt a debt rule books: exactly one of a contact /
-// typed name / institution.
+// typed name / institution / card (AccountID: a card installment, repaid into the card).
 type CounterpartyInput struct {
 	ContactID     *uuid.UUID `json:"contact_id"`
 	PersonName    *string    `json:"person_name"`
 	InstitutionID *uuid.UUID `json:"institution_id"`
+	AccountID     *uuid.UUID `json:"account_id"`
 }
 
 // SourceInput — where a line's money comes from: a wallet, or a person paying for me.

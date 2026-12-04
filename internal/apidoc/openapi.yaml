@@ -4295,7 +4295,7 @@ paths:
       tags: [Debts]
       summary: My cards / PayLater wallets as debts
       operationId: listCardSummaries
-      description: '0.4.3: each active credit_card / pay_later wallet: what it holds now (owed), the bill of its last closed cycle (spending in the cycle, plan purchases left out + the plan installments due in it; paid = what went in after the statement date; left), the plan principal not billed yet, its open plans and the item paying its bill.'
+      description: '0.4.3: each active credit_card / pay_later wallet: what it holds now (owed), the bill of its last closed cycle (spending in the cycle, plan purchases left out + the plan installments due in it; paid = what went in after the statement date + the cycle''s confirmed installment rounds; left), the plan principal not billed yet, its open plans and the item paying its bill.'
       responses:
         '200': { description: 'The cards.', content: { application/json: { schema: { $ref: '#/components/schemas/CardSummaryList' } } } }
   /card-summaries/{id}:
@@ -6705,7 +6705,7 @@ components:
       required: [type, amount, date]
       properties:
         installment:
-          description: '0.4.3 quick create "ผ่อน": an expense on a credit_card / pay_later wallet bought in installments. The purchase is on the card at full price; the same write makes its installment recurring (an expense on the card with a plan, paid by the card''s bill; GET /recurring/{installment_id}). 400 PLAN_INVALID (details installment.*), 400 VALIDATION_ERROR on another type / wallet. Idempotent with the Idempotency-Key like every create.'
+          description: '0.4.3 quick create "ผ่อน": an expense on a credit_card / pay_later wallet bought in installments. The purchase is on the card at full price; the same write makes its installment recurring (a debt repayment to the card with a plan, its rounds in the card''s bill; GET /recurring/{installment_id}). 400 PLAN_INVALID (details installment.*), 400 VALIDATION_ERROR on another type / wallet. Idempotent with the Idempotency-Key like every create.'
           oneOf:
             - type: object
               required: [count]
@@ -11845,7 +11845,7 @@ components:
     RecurringRuleInput:
       type: object
       description: |
-        A rule (POST / PUT /recurring/{id}/rules, an entry of RecurringInput.rules): a full replace. `type` and its target: category (expense / income), tags, goal (saving), and for debt `counterparty` + `debt_direction`. `plan` makes it an installment (monthly, end = count): an expense on a card / PayLater wallet (its bill pays the rounds) or a debt repayment (each round books its principal + interest); amount = its first installment (fixed: the installment sent). source: exactly one of account_id / paid_by (a person paying for me: expense only, 400 RECURRING_SOURCE_INVALID otherwise); a debt rule may have neither (ledger-only rows). amount_mode: fixed | ask (expense / transfer / a person repayment; default ask when no amount is sent); amount: required when fixed; with ask an optional hint. schedule: required on a new rule. notify / auto_accept: null = the user's default; auto-accept never runs on an asked amount.
+        A rule (POST / PUT /recurring/{id}/rules, an entry of RecurringInput.rules): a full replace. `type` and its target: category (expense / income), tags, goal (saving), and for debt `counterparty` + `debt_direction`. `plan` makes it an installment (monthly, end = count), a debt repayment: to a card (counterparty.account_id: rounds on its statement day, in its bill; confirming one transfers into the card) or to an institution / person (each round books its principal + interest); amount = its first installment (fixed: the installment sent). source: exactly one of account_id / paid_by (a person paying for me: expense only, 400 RECURRING_SOURCE_INVALID otherwise); a debt rule may have neither (ledger-only rows). amount_mode: fixed | ask (expense / transfer / a person repayment; default ask when no amount is sent); amount: required when fixed; with ask an optional hint. schedule: required on a new rule. notify / auto_accept: null = the user's default; auto-accept never runs on an asked amount.
       required: [type]
       properties:
         id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }], description: 'PUT /recurring/{id}: an existing rule to update; absent = a new rule.' }
@@ -11856,11 +11856,12 @@ components:
         counterparty:
           oneOf:
             - type: object
-              description: 'Exactly one of contact_id / person_name / institution_id.'
+              description: 'Exactly one of contact_id / person_name / institution_id / account_id. account_id (2026-12-04): a card installment, a repayment to a credit_card / pay_later wallet of mine (debt_direction received, a plan; no plan = that many equal rounds of amount); its rounds fall on the card''s statement day, and confirming one is a transfer into the card from the round''s wallet.'
               properties:
                 contact_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
                 person_name: { type: [string, 'null'], maxLength: 100 }
                 institution_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
+                account_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
             - type: 'null'
         debt_direction: { type: [string, 'null'], enum: [paid, received, null], description: 'The debt''s side: paid = they owe me, received = I owe them.' }
         amount: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
@@ -11898,7 +11899,7 @@ components:
         spending: { $ref: '#/components/schemas/Money' }
         installments: { $ref: '#/components/schemas/Money' }
         total: { $ref: '#/components/schemas/Money' }
-        paid: { $ref: '#/components/schemas/Money' }
+        paid: { $ref: '#/components/schemas/Money', description: 'What went into the card after the cycle closed, plus the confirmed card installment rounds of the cycle whenever they were paid.' }
         left: { $ref: '#/components/schemas/Money', description: 'What a card bill reminder round starts with.' }
     CardSummary:
       type: object

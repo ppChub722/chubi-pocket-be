@@ -131,9 +131,6 @@ func truncRunes(s *string, n int) *string {
 // and auto-create all come through here. A skipped or paid occurrence is filled
 // straight away (0.4.1-1 R4): the mark goes.
 func (s *Service) recordOccurrenceTx(ctx context.Context, tx pgx.Tx, r *Rule, row *itemRow, date *time.Time, auto bool, lang string) ([]uuid.UUID, any, error) {
-	if r.isCardPlan() { // the card's bill pays a card plan's rounds: nothing to record
-		return nil, nil, ErrInvalidTransition
-	}
 	if row.filled() {
 		return nil, nil, ErrAlreadyRecorded
 	}
@@ -146,6 +143,9 @@ func (s *Service) recordOccurrenceTx(ctx context.Context, tx pgx.Tx, r *Rule, ro
 	d := row.Draft
 	if d.Type == nil {
 		return nil, nil, ErrValidation
+	}
+	if r.isCardRepay() { // a card round: a transfer into the card; its bill counts it as paid
+		d.Type, d.TransferToAccountID, d.CategoryID, d.TagIDs = ptr(TypeTransfer), r.ToAccountID, nil, nil
 	}
 	if r.PaidByPersonName != nil { // 0.4.3: a person paid it for me (my tx without wallet money + my debt)
 		return s.recordPaidByTx(ctx, tx, r, row, date, auto, lang)
@@ -456,7 +456,7 @@ func (s *Service) MarkPaid(ctx context.Context, userID, ruleID uuid.UUID, slot t
 	}
 	if _, r, o, err := s.occCtx(ctx, s.db, userID, ruleID, slot, tz); err != nil {
 		return nil, err
-	} else if r.isDebt() { // Q-K2: the entry without a transaction
+	} else if r.isDebt() && !r.isCardRepay() { // Q-K2: the entry without a transaction
 		touched, err := s.markPaidDebt(ctx, userID, r, o, amount)
 		if err != nil {
 			return nil, err
@@ -643,7 +643,7 @@ func (s *Service) MarkPaidReady(ctx context.Context, userID, ruleID uuid.UUID, t
 			out.LeftOut = append(out.LeftOut, LeftOut{Slot: o.slot.Format(dateLayout), Reason: "needs_amount"})
 			return nil
 		}
-		if r.isDebt() { // Q-K2: each entry without a transaction, one savepoint per occurrence
+		if r.isDebt() && !r.isCardRepay() { // Q-K2: each entry without a transaction, one savepoint per occurrence
 			sp, err := tx.Begin(ctx)
 			if err != nil {
 				return err

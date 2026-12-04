@@ -174,7 +174,7 @@ func debtItemViews(ctx context.Context, q shared.Querier, userID uuid.UUID, occs
 			}
 			continue
 		}
-		if r.isRepayment() && o.expected() && (o.row == nil || !o.row.Edited) {
+		if r.isRepayment() && !r.isCardRepay() && o.expected() && (o.row == nil || !o.row.Edited) {
 			if r.amountMode() != AmountAsk {
 				it.Amount, it.NeedsAmount = amountPtr(r.plannedDebtAmount(people.net(r))), false
 			} else if people.rules[r.debtKey()] == 1 && it.Amount == nil {
@@ -477,6 +477,9 @@ func (r *Rule) isRepayment() bool {
 func (r *Rule) debtKey() string {
 	if !r.isDebt() {
 		return ""
+	}
+	if r.isCardRepay() {
+		return cardKey(*r.ToAccountID)
 	}
 	if r.InstitutionID != nil {
 		return shared.InstitutionKey(*r.InstitutionID)

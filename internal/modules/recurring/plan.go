@@ -24,10 +24,12 @@ import (
 // own rounds (monthly, end = count); each round's principal and interest are worked out from the
 // plan, a skipped round moves to the end (the end grows by one).
 //
-// A card plan is an expense on the card / PayLater wallet: the card holds the debt, its bill pays the
-// rounds (no transaction, a round on or before today counts as paid). A loan is a debt repayment to
-// its institution / person: confirming a round books the repayment (the principal) and the interest
-// (an expense in the system category ดอกเบี้ย).
+// A card plan is a debt repayment to the card / PayLater wallet (owner 2026-12-04: "การผ่อนบัตร มันก็คือ
+// recurring จ่ายหนี้"): the card holds the debt (its purchase is an expense on it), the rounds fall on
+// its statement day and feed its bill; confirming a round is a transfer into the card, counted as paid
+// like any payment ("มันก็เหมือนกับการจ่ายหลายครั้ง"). A loan is a debt repayment to its institution /
+// person: confirming a round books the repayment (the principal) and the interest (an expense in the
+// system category ดอกเบี้ย).
 
 var (
 	ErrPlanInvalid         = errors.New("the plan is invalid")
@@ -191,8 +193,35 @@ func (r *Rule) debtSide() string {
 	return "received"
 }
 
-// isCardPlan — a card / PayLater installment: the card's bill pays its rounds.
-func (r *Rule) isCardPlan() bool { return r.isPlan() && r.Type == TypeExpense }
+// isCardRepay — a debt repayment to a card / PayLater wallet (to_account_id): a card installment.
+func (r *Rule) isCardRepay() bool { return r.Type == typeDebt && r.ToAccountID != nil }
+
+// isCardPlan — a card / PayLater installment with its plan.
+func (r *Rule) isCardPlan() bool { return r.isPlan() && r.isCardRepay() }
+
+// lockCardScheduleTx — a card installment's rounds fall on the card's statement day: monthly on it,
+// from the first statement date on or after the start (a card without one keeps the schedule).
+func lockCardScheduleTx(ctx context.Context, tx pgx.Tx, r *Rule) error {
+	var st *int16
+	if err := tx.QueryRow(ctx, `SELECT statement_date FROM accounts WHERE id = $1`, *r.ToAccountID).Scan(&st); err != nil {
+		return err
+	}
+	if st == nil {
+		return nil
+	}
+	day := int(*st)
+	first := clampDay(r.StartDate.Year(), r.StartDate.Month(), day)
+	if first.Before(r.StartDate) {
+		first = clampDay(r.StartDate.Year(), r.StartDate.Month()+1, day)
+	}
+	if r.Freq == "monthly" && r.Interval == 1 && r.StartDate.Equal(first) && len(r.MonthDays) == 1 && r.MonthDays[0] == day {
+		return nil
+	}
+	r.StartDate, r.Freq, r.Interval, r.MonthlyMode, r.MonthDays = first, "monthly", 1, ptr("day"), []int{day}
+	r.Weekdays, r.Months, r.MonthNth, r.MonthWeekday, r.Dates = nil, nil, nil, nil, nil
+	r.GeneratedUntil, r.TotalCount = nil, nil
+	return nil
+}
 
 func (r *Rule) planInput(count int) *PlanInput {
 	in := &PlanInput{Principal: *r.Principal, Count: count, StartDate: r.StartDate.Format(dateLayout),
@@ -213,24 +242,12 @@ func applyPlanInputTx(ctx context.Context, tx pgx.Tx, r *Rule, in *LinePlanInput
 	if r.Freq != "monthly" || r.EndKind != "count" || r.EndCount == nil {
 		return planInvalid("schedule", apierr.FieldInvalid) // a plan is monthly, so many rounds
 	}
-	switch r.Type {
-	case TypeExpense: // a card plan: the card is the line's wallet
-		if r.AccountID == nil || r.PaidByPersonName != nil {
-			return planInvalid("account_id", apierr.FieldRequired)
-		}
-		var typ string
-		if err := tx.QueryRow(ctx, `SELECT type FROM accounts WHERE id = $1`, *r.AccountID).Scan(&typ); err != nil {
-			return err
-		}
-		if typ != "credit_card" && typ != "pay_later" {
-			return planInvalid("account_id", apierr.FieldInvalid)
-		}
-	case TypeDebt: // a loan: repaid to its institution / person
-		if r.DebtKind == nil || *r.DebtKind != DebtKindRepayment {
-			return planInvalid("debt_kind", apierr.FieldInvalid)
-		}
-	default:
+	// a repayment: a loan to its institution / person, a card installment to its card
+	if r.Type != TypeDebt {
 		return planInvalid("type", apierr.FieldInvalid)
+	}
+	if r.DebtKind == nil || *r.DebtKind != DebtKindRepayment {
+		return planInvalid("debt_kind", apierr.FieldInvalid)
 	}
 	origin := "purchase"
 	if in.Origin != nil {
@@ -249,7 +266,7 @@ func applyPlanInputTx(ctx context.Context, tx pgx.Tx, r *Rule, in *LinePlanInput
 	if method != "fixed" {
 		r.Amount = rows[0].Amount
 	}
-	r.AmountMode = AmountFixed // a card plan is an installment (lineKind), a loan a debt
+	r.AmountMode = AmountFixed
 	if r.StartDate.Before(r.TrackedFrom) { // a plan's rounds are owed from its first one
 		r.TrackedFrom = r.StartDate
 	}
@@ -257,8 +274,7 @@ func applyPlanInputTx(ctx context.Context, tx pgx.Tx, r *Rule, in *LinePlanInput
 }
 
 // loadPlan — r's rounds as installments (in order) and r.planRounds by slot: the plan worked out over
-// the rounds not skipped, each round's status from its stored row (a card plan's round on or before
-// today is paid by the bill). Nothing for a rule without a plan.
+// the rounds not skipped, each round's status from its stored row. Nothing for a rule without a plan.
 func (s *Service) loadPlan(ctx context.Context, q shared.Querier, userID uuid.UUID, r *Rule, today time.Time) ([]Installment, error) {
 	return loadPlan(ctx, q, userID, r, today)
 }
@@ -328,8 +344,6 @@ func loadPlan(ctx context.Context, q shared.Querier, userID uuid.UUID, r *Rule, 
 					x.PaidAt = it.ClearedAt
 				}
 				x.PersonalDebtID = it.DebtEntryID
-			case !d.After(today) && r.isCardPlan():
-				x.Status = "paid" // billed: the card's bill pays it
 			case !d.After(today):
 				x.Status = "due"
 			default:
@@ -347,13 +361,13 @@ func loadPlan(ctx context.Context, q shared.Querier, userID uuid.UUID, r *Rule, 
 func planCreditor(ctx context.Context, q shared.Querier, userID uuid.UUID, r *Rule) (Counterparty, error) {
 	c := Counterparty{}
 	switch {
-	case r.isCardPlan():
-		c.Kind = "card"
-		refs, err := shared.LoadAccountRefs(ctx, q, []uuid.UUID{*r.AccountID})
+	case r.isCardRepay():
+		c.Kind, c.Name = "card", derefStr(r.PersonName)
+		refs, err := shared.LoadAccountRefs(ctx, q, []uuid.UUID{*r.ToAccountID})
 		if err != nil {
 			return c, err
 		}
-		if a, ok := refs[*r.AccountID]; ok {
+		if a, ok := refs[*r.ToAccountID]; ok {
 			c.Account, c.Name = &a, a.Name
 		}
 	case r.InstitutionID != nil:
@@ -479,7 +493,7 @@ func (s *Service) planRules(ctx context.Context, userID uuid.UUID, card *uuid.UU
 
 func planRulesOf(ctx context.Context, q shared.Querier, userID uuid.UUID, card *uuid.UUID) ([]*Rule, error) {
 	rows, err := q.Query(ctx, `SELECT `+ruleColumns+` FROM recurrings WHERE user_id = $1 AND principal IS NOT NULL
-		AND ($2::uuid IS NULL OR (type = 'expense' AND account_id = $2))
+		AND ($2::uuid IS NULL OR (type = 'debt' AND to_account_id = $2))
 		ORDER BY status = 'archived', created_at DESC, id`, userID, card)
 	if err != nil {
 		return nil, fmt.Errorf("plans: %w", err)

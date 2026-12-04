@@ -231,7 +231,7 @@ func (s *Service) settleRow(ctx context.Context, sp pgx.Tx, r *Rule, o *occ, act
 		}
 		row.AutoCreatedAt, row.Archived, row.ClearedAt = nil, true, nil
 	default: // BulkMarkPaid
-		if r.isDebt() { // Q-K2: the entry without a transaction (saves the row itself)
+		if r.isDebt() && !r.isCardRepay() { // Q-K2: the entry without a transaction (saves the row itself)
 			if amount != nil {
 				row.Draft.Amount, row.Edited = amount, true
 			}
