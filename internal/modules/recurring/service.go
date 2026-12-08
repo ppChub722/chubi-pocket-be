@@ -146,7 +146,7 @@ func (s *Service) DueCheck(ctx context.Context, userID uuid.UUID, headerTZ strin
 		if err != nil {
 			return err
 		}
-		if r.notifyOn(defNotify) {
+		if r.notifyOn(defNotify) && !r.isCardPlan() { // a card installment is paid with its card's bill
 			notice += n + made
 		}
 	}
@@ -753,6 +753,9 @@ func (s *Service) items(ctx context.Context, userID uuid.UUID, status, month str
 		sort.SliceStable(occs, func(i, j int) bool { return occs[i].date.After(occs[j].date) })
 	case StatusDue:
 		rules = activeOnly(rules) // the badge counts active settings only
+		if ruleID == nil && itemID == nil { // ต้องจัดการ: a card installment is paid with its card's bill (2026-12-04)
+			rules = notCardPlans(rules)
+		}
 		lo := today
 		for _, r := range rules {
 			if r.TrackedFrom.Before(lo) {
@@ -800,6 +803,17 @@ func activeOnly(rules []*Rule) []*Rule {
 	out := make([]*Rule, 0, len(rules))
 	for _, r := range rules {
 		if r.Status == "active" || r.Status == "paused" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// notCardPlans — rules without the card installments.
+func notCardPlans(rules []*Rule) []*Rule {
+	out := rules[:0:0]
+	for _, r := range rules {
+		if !r.isCardPlan() {
 			out = append(out, r)
 		}
 	}

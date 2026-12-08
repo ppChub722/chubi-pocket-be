@@ -29,6 +29,8 @@ type CardBill struct {
 	Total        float64 `json:"total"`
 	Paid         float64 `json:"paid"`
 	Left         float64 `json:"left"`
+	// Rounds — the installment rounds in it (the slip's rows).
+	Rounds []BillRound `json:"rounds"`
 }
 
 // CardSummary — GET /card-summaries(/{account_id}).
@@ -47,7 +49,10 @@ type CardSummary struct {
 	Unbilled     float64     `json:"unbilled"`      // plan principal not billed yet (inside owed)
 	// Plans — its plans with something left: an installment not billed yet, or one in the last
 	// bill while that bill is not paid in full (a paid bill closes its installments, owner 2026-12-03).
-	Plans       []PlanView `json:"plans"`
+	Plans []PlanView `json:"plans"`
+	// History — the closed bills newest first, up to 12, from the card's first row (the card page's
+	// บิล tab; one card only, empty in a list).
+	History     []CardBill `json:"history"`
 	RecurringID *uuid.UUID `json:"recurring_id"` // the item that pays its bill
 }
 
@@ -116,17 +121,19 @@ func cardOpenCycle(statement *int16, today time.Time) (time.Time, time.Time) {
 }
 
 // cardBill — the bill of card c for the cycle that closed before ref.
-func cardBill(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, ref time.Time, rounds []Installment) (CardBill, error) {
+func cardBill(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, ref time.Time, rounds []billRound) (CardBill, error) {
 	start, end := cardCycle(c.statement, ref)
-	return cardBillOf(ctx, q, userID, c, start, end, rounds)
+	return cardBillOf(ctx, q, userID, c, start, end, nil, rounds)
 }
 
 // cardBillOf — card c's bill for the cycle start..end: its spending (plan purchases left out: their
 // rounds are billed instead), the plan rounds due in it (rounds: the card's, cardPlanRounds), and
-// what was paid into the card: after it closed, or a round of it confirmed (counted by its round,
-// not its date).
-func cardBillOf(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, start, end time.Time, rounds []Installment) (CardBill, error) {
-	b := CardBill{CycleStart: start.Format(dateLayout), CycleEnd: end.Format(dateLayout)}
+// what was paid into the card: after it closed (until the next statement for an older bill, owner
+// 2026-12-08: money in between this statement and the next pays this bill), or a round of it
+// confirmed (counted by its round, not its date).
+func cardBillOf(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, start, end time.Time, until *time.Time,
+	rounds []billRound) (CardBill, error) {
+	b := CardBill{CycleStart: start.Format(dateLayout), CycleEnd: end.Format(dateLayout), Rounds: []BillRound{}}
 	if c.dueDay != nil {
 		d := nextDay(end, int(*c.dueDay))
 		s := d.Format(dateLayout)
@@ -141,8 +148,9 @@ func cardBillOf(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, 
 				JOIN transactions o ON o.id = i.transaction_id JOIN recurrings r ON r.id = i.recurring_id
 				WHERE o.transfer_group_id = t.transfer_group_id AND r.type = 'debt' AND r.to_account_id = $1 LIMIT 1) rd ON TRUE
 			WHERE t.account_id = $1 AND t.type IN ('transfer', 'income') AND c.system_kind IN ('TRANSFER_IN', 'DEPOSIT')
-			AND (CASE WHEN rd.slot IS NULL THEN t.date > $3 ELSE rd.slot BETWEEN $2 AND $3 END)), 0)::float8`,
-		c.id, start, end).Scan(&b.Spending, &b.Paid)
+			AND (CASE WHEN rd.slot IS NULL THEN t.date > $3 AND ($4::date IS NULL OR t.date <= $4)
+				ELSE rd.slot BETWEEN $2 AND $3 END)), 0)::float8`,
+		c.id, start, end, until).Scan(&b.Spending, &b.Paid)
 	if err != nil {
 		return b, fmt.Errorf("card bill: %w", err)
 	}
@@ -150,6 +158,8 @@ func cardBillOf(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, 
 	for _, x := range rounds {
 		if x.DueDate >= from && x.DueDate <= to {
 			b.Installments += x.Amount
+			b.Rounds = append(b.Rounds, BillRound{RecurringID: x.id, Name: x.name, Seq: x.Seq, Count: x.count,
+				Amount: x.Amount, DueDate: x.DueDate})
 		}
 	}
 	b.Spending, b.Installments, b.Paid = round2(b.Spending), round2(b.Installments), round2(b.Paid)
@@ -256,6 +266,7 @@ func planLeft(p PlanView, bill CardBill) bool {
 }
 
 func (s *Service) cardSummaries(ctx context.Context, userID uuid.UUID, only *uuid.UUID, tz string) ([]CardSummary, error) {
+	ctx = withCardBills(ctx)
 	today, err := s.today(ctx, userID, tz)
 	if err != nil {
 		return nil, err
@@ -274,7 +285,7 @@ func (s *Service) cardSummaries(ctx context.Context, userID uuid.UUID, only *uui
 	}
 	out := []CardSummary{}
 	for _, c := range cards {
-		sm := CardSummary{Account: refs[c.id], CreditLimit: c.limit, Plans: []PlanView{}}
+		sm := CardSummary{Account: refs[c.id], CreditLimit: c.limit, Plans: []PlanView{}, History: []CardBill{}}
 		if c.balance < 0 {
 			sm.Owed = round2(-c.balance)
 		}
@@ -294,7 +305,7 @@ func (s *Service) cardSummaries(ctx context.Context, userID uuid.UUID, only *uui
 			return nil, err
 		}
 		start, end := cardOpenCycle(c.statement, today)
-		if sm.Current, err = cardBillOf(ctx, s.db, userID, c, start, end, rounds); err != nil {
+		if sm.Current, err = cardBillOf(ctx, s.db, userID, c, start, end, nil, rounds); err != nil {
 			return nil, err
 		}
 		if c.dueDay != nil {
@@ -313,6 +324,11 @@ func (s *Service) cardSummaries(ctx context.Context, userID uuid.UUID, only *uui
 			}
 		}
 		sm.Unbilled = round2(sm.Unbilled)
+		if only != nil { // the card page's บิล tab
+			if sm.History, err = cardHistory(ctx, s.db, userID, c, sm.Bill, rounds); err != nil {
+				return nil, err
+			}
+		}
 		views, err := s.planViews(ctx, userID, plans, today)
 		if err != nil {
 			return nil, err
@@ -377,4 +393,37 @@ func cardBillPrefill(ctx context.Context, q shared.Querier, userID, card uuid.UU
 		return nil, err
 	}
 	return &b.Left, nil
+}
+
+// cardHistory — card c's closed bills newest first, up to 12, back to the cycle of its first row (a
+// transaction or an installment round); the first is latest (the last closed bill, paid counted with no
+// end), an older one counts the money in until the next statement.
+func cardHistory(ctx context.Context, q rowQuerier, userID uuid.UUID, c cardRow, latest CardBill, rounds []billRound) ([]CardBill, error) {
+	var first *time.Time
+	if err := q.QueryRow(ctx, `SELECT MIN(date) FROM transactions WHERE account_id = $1`, c.id).Scan(&first); err != nil {
+		return nil, fmt.Errorf("card history: %w", err)
+	}
+	for _, x := range rounds {
+		if d, err := parseDate(x.DueDate); err == nil && (first == nil || d.Before(*first)) {
+			first = &d
+		}
+	}
+	out := []CardBill{}
+	last, err := parseDate(latest.CycleEnd)
+	if err != nil || first == nil {
+		return out, nil
+	}
+	end := last
+	for i := 0; i < 12 && !end.Before(*first); i++ {
+		start, _ := cardCycle(c.statement, end.AddDate(0, 0, 1))
+		b := latest
+		if i > 0 {
+			if b, err = cardBillOf(ctx, q, userID, c, start, end, billUntil(c.statement, end, last), rounds); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, b)
+		end = start.AddDate(0, 0, -1)
+	}
+	return out, nil
 }

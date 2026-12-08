@@ -276,7 +276,7 @@ type ItemPage struct {
 	// empty = self-made (ตั้งเอง).
 	Touches         []Touch                `json:"touches"`
 	Plan            *PlanView              `json:"plan"` // an installment's plan
-	Lines           []Line                 `json:"-"` // its one template: flattened into the JSON (MarshalJSON)
+	Lines           []Line                 `json:"-"`    // its one template: flattened into the JSON (MarshalJSON)
 	Stats           ItemStats              `json:"stats"`
 	DueCount        int                    `json:"due_count"`
 	Next            *NextRound             `json:"next"`
@@ -321,13 +321,19 @@ type RecurringSummary struct {
 	Goal     *shared.SavingGoalRef `json:"goal"`
 	DebtKind *string               `json:"debt_kind"`
 	// Amount / Account / Chain — the single line's (null / empty with 2+ lines).
-	Amount     *float64           `json:"amount"`
-	Account    *shared.AccountRef `json:"account"`
-	PaidBy     *shared.PersonRef  `json:"paid_by"`
-	Chain      []ChainStep        `json:"chain"`
-	Progress   *Progress          `json:"progress"`
-	MonthTotal float64            `json:"month_total"`
-	Next       *NextRound         `json:"next"`
+	Amount  *float64           `json:"amount"`
+	Account *shared.AccountRef `json:"account"`
+	// Rule / StartDate / End / Counterparty — the single line's schedule and debt counterparty (the
+	// list row says "ทุกวันที่ 24 · จ่ายหนี้ SPayLater"; null with 2+ lines).
+	Rule         *RecurrenceRule   `json:"rule"`
+	StartDate    *string           `json:"start_date"`
+	End          *RecurrenceEnd    `json:"end"`
+	Counterparty *Counterparty     `json:"counterparty"`
+	PaidBy       *shared.PersonRef `json:"paid_by"`
+	Chain        []ChainStep       `json:"chain"`
+	Progress     *Progress         `json:"progress"`
+	MonthTotal   float64           `json:"month_total"`
+	Next         *NextRound        `json:"next"`
 	// CurrentOccurrence — the round a transaction links to now: the oldest due one over the lines,
 	// else the nearest upcoming one (its line in recurring_id); null when none is near.
 	CurrentOccurrence *Occurrence `json:"current_occurrence"`

@@ -280,6 +280,26 @@ func (s *Service) loadPlan(ctx context.Context, q shared.Querier, userID uuid.UU
 }
 
 func loadPlan(ctx context.Context, q shared.Querier, userID uuid.UUID, r *Rule, today time.Time) ([]Installment, error) {
+	rows, err := loadPlanRaw(ctx, q, userID, r, today)
+	if err != nil || !r.isCardPlan() {
+		return rows, err
+	}
+	// a card installment: a round on or before today is paid once the bill holding it is paid in full
+	st, err := cardBillStateOf(ctx, q, userID, *r.ToAccountID, today)
+	if err != nil {
+		return nil, err
+	}
+	for i, x := range rows {
+		if x.Status == "due" && st.paidOn(x.DueDate) {
+			rows[i].Status = "paid"
+			r.planRounds[x.DueDate] = rows[i]
+		}
+	}
+	return rows, nil
+}
+
+// loadPlanRaw — loadPlan without the card bills (a stored row's status, else the date's).
+func loadPlanRaw(ctx context.Context, q shared.Querier, userID uuid.UUID, r *Rule, today time.Time) ([]Installment, error) {
 	if !r.isPlan() {
 		return nil, nil
 	}
@@ -473,6 +493,7 @@ func (s *Service) planView(ctx context.Context, q shared.Querier, userID uuid.UU
 
 // planViews — the plan of each rule with one (open first, then newest).
 func (s *Service) planViews(ctx context.Context, userID uuid.UUID, rules []*Rule, today time.Time) ([]PlanView, error) {
+	ctx = withCardBills(ctx)
 	out := []PlanView{}
 	for _, r := range rules {
 		v, err := s.planView(ctx, s.db, userID, r, today)
@@ -510,24 +531,25 @@ func planRulesOf(ctx context.Context, q shared.Querier, userID uuid.UUID, card *
 	return out, rows.Err()
 }
 
-// cardPlanRounds — the rounds of the live plans on card (skipped ones aside), as of today.
-func cardPlanRounds(ctx context.Context, q shared.Querier, userID, card uuid.UUID, today time.Time) ([]Installment, []*Rule, error) {
+// cardPlanRounds — the rounds of the live plans on card (skipped ones aside), with their plan, as of
+// today (their amounts and dates: a bill's rows; statuses as stored, not from the bills).
+func cardPlanRounds(ctx context.Context, q shared.Querier, userID, card uuid.UUID, today time.Time) ([]billRound, []*Rule, error) {
 	rules, err := planRulesOf(ctx, q, userID, &card)
 	if err != nil {
 		return nil, nil, err
 	}
-	var out []Installment
+	var out []billRound
 	for _, r := range rules {
 		if r.Status == "archived" {
 			continue
 		}
-		rows, err := loadPlan(ctx, q, userID, r, today)
+		rows, err := loadPlanRaw(ctx, q, userID, r, today)
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, x := range rows {
 			if x.Status != "skipped" {
-				out = append(out, x)
+				out = append(out, billRound{Installment: x, id: r.ID, name: r.Name, count: len(rows)})
 			}
 		}
 	}
@@ -729,4 +751,3 @@ func planName(desc *string, cat *shared.CategoryRef) string {
 	}
 	return name
 }
-

@@ -119,6 +119,8 @@ func computedOcc(r *Rule, slot time.Time, seqs map[string]int, today time.Time, 
 	switch {
 	case slot.Before(r.TrackedFrom):
 		o.status = StatusPaid // before the rule existed: history, never overdue
+	case r.isCardPlan() && r.planRounds[slot.Format(dateLayout)].Status == "paid":
+		o.status = StatusPaid // its bill is paid in full
 	case !slot.After(today):
 		o.status = StatusDue
 	default:
@@ -135,6 +137,9 @@ func rowOcc(r *Rule, it *itemRow, seqs map[string]int, today time.Time, lang str
 		slot = *it.Slot
 	}
 	o := &occ{rule: r, row: it, slot: slot, date: it.Date, draft: it.Draft, status: statusOfRow(it, today)}
+	if o.status == StatusDue && r.isCardPlan() && r.planRounds[slot.Format(dateLayout)].Status == "paid" {
+		o.status = StatusPaid // its bill is paid in full
+	}
 	if n, ok := seqs[slot.Format(dateLayout)]; ok {
 		o.seq = &n
 	}
@@ -305,6 +310,7 @@ func (s *Service) occsInRange(ctx context.Context, q shared.Querier, userID uuid
 	if len(rules) == 0 {
 		return nil, nil
 	}
+	ctx = withCardBills(ctx)
 	ids := make([]uuid.UUID, len(rules))
 	for i, r := range rules {
 		ids[i] = r.ID

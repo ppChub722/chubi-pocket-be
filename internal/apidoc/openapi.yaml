@@ -11891,7 +11891,7 @@ components:
         opening_date: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }], description: 'The opening row''s date (default today).' }
     CardBill:
       type: object
-      required: [cycle_start, cycle_end, due_date, spending, installments, total, paid, left]
+      required: [cycle_start, cycle_end, due_date, spending, installments, total, paid, left, rounds]
       properties:
         cycle_start: { $ref: '#/components/schemas/Date' }
         cycle_end: { $ref: '#/components/schemas/Date', description: 'The statement date.' }
@@ -11901,6 +11901,17 @@ components:
         total: { $ref: '#/components/schemas/Money' }
         paid: { $ref: '#/components/schemas/Money', description: 'What went into the card after the cycle closed, plus the confirmed card installment rounds of the cycle whenever they were paid.' }
         left: { $ref: '#/components/schemas/Money', description: 'What a card bill reminder round starts with.' }
+        rounds: { type: array, items: { $ref: '#/components/schemas/BillRound' }, description: 'The installment rounds in it (the slip''s rows).' }
+    BillRound:
+      type: object
+      required: [recurring_id, name, seq, count, amount, due_date]
+      properties:
+        recurring_id: { $ref: '#/components/schemas/Uuid' }
+        name: { type: string }
+        seq: { type: integer }
+        count: { type: integer }
+        amount: { $ref: '#/components/schemas/Money' }
+        due_date: { $ref: '#/components/schemas/Date' }
     CardSummary:
       type: object
       required: [account, owed, credit_limit, statement_day, due_day, bill, current, current_spend, upcoming, unbilled, plans, recurring_id]
@@ -11917,6 +11928,7 @@ components:
         unbilled: { $ref: '#/components/schemas/Money' }
         plans: { type: array, items: { $ref: '#/components/schemas/RecurringPlan' }, description: 'Plans with something left: an installment not billed yet, or one in the last bill while that bill is not paid in full.' }
         recurring_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
+        history: { type: array, items: { $ref: '#/components/schemas/CardBill' }, description: 'Closed bills newest first, up to 12, from the card''s first row (one card only; empty in the list). An older bill counts the money in until the next statement (owner 2026-12-08).' }
     CardSpend:
       type: object
       required: [category, amount]
@@ -12227,6 +12239,10 @@ components:
         type: { type: string, description: 'The single rule''s type (expense / income / transfer / saving / debt): the row''s kind label and default icon. Empty with 2+ rules.' }
         goal: { oneOf: [{ $ref: '#/components/schemas/SavingGoalRef' }, { type: 'null' }], description: 'A saving rule''s goal; with no icon of its own the row shows the goal''s.' }
         debt_kind: { type: [string, 'null'], enum: [debt, repayment, null], description: 'Type debt without a plan: debt = จดหนี้, repayment = จ่ายหนี้.' }
+        rule: { oneOf: [{ $ref: '#/components/schemas/RecurrenceRule' }, { type: 'null' }], description: 'The single rule''s schedule (null with 2+ rules).' }
+        start_date: { oneOf: [{ $ref: '#/components/schemas/Date' }, { type: 'null' }] }
+        end: { oneOf: [{ $ref: '#/components/schemas/RecurrenceEnd' }, { type: 'null' }] }
+        counterparty: { oneOf: [{ $ref: '#/components/schemas/RecurringCounterparty' }, { type: 'null' }], description: 'The single debt rule''s counterparty (a card installment: the card).' }
         rules_count: { type: integer }
         related: { type: boolean, description: 'Any rule touches a goal / person / institution / plan or pays into a card.' }
         touches: { type: array, items: { $ref: '#/components/schemas/RecurringTouch' } }
